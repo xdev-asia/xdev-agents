@@ -13,7 +13,7 @@ import { basename, join } from 'node:path';
 import { variables } from '../names';
 import { writePrivateFile } from './private-file';
 import { ensurePtyHost, PtyTerminals, type PtyControlEvent, type PtyControlRequests, type PtyHostClient } from './pty-client';
-import type { OpenRequest, TerminalInfo, TerminalInput } from './pty-host';
+import type { OpenRequest, TerminalInfo, TerminalInput, Typing } from './pty-host';
 import type { TerminalClosed, TerminalEnv } from './pty-protocol';
 
 export const terminalRecordsFile = join('state', 'terminals.json');
@@ -122,7 +122,7 @@ export class DaemonTerminals {
   onEvent: ((event: TerminalsEvent) => void) | undefined;
   /**
    * A person typed in a terminal, told at once and then at most once a second, with what is known of the last key. After a connection to
-   * the pty host is made it comes for each terminal in which something may stand that was not sent, also text of an earlier daemon.
+   * the pty host is made it comes for each terminal in which a person or a daemon typed, with the last message of the daemon.
    */
   onTyped: ((terminal: string, input: TerminalInput) => void) | undefined;
   /** The connection to the pty host was made (after the calls of `onTyped` for it) or lost: `reportsTyping` may be another now. */
@@ -151,11 +151,12 @@ export class DaemonTerminals {
 
   /**
    * Types into a terminal; for the daemon only, no route leads here. It is written at once or refused, never after a new connection was
-   * made: an Enter that comes later than it was meant can answer a dialog.
+   * made: an Enter that comes later than it was meant can answer a dialog. False when nothing was typed because of `typing.after`.
    */
-  async write(terminal: string, data: string): Promise<void> {
+  async write(terminal: string, data: string, typing?: Typing): Promise<boolean> {
     if (!this.client?.connected) throw new TerminalsError(503, 'The pty host is not connected.');
-    await this.client.request('write', { terminal, data }).catch((error: unknown) => { throw refusal(error); });
+    const { written } = await this.client.request('write', { terminal, data, typing }).catch((error: unknown) => { throw refusal(error); });
+    return written !== false;
   }
 
   /** The environment an open terminal was started with. */
@@ -319,7 +320,7 @@ export class DaemonTerminals {
   /**
    * After a daemon start or a reconnect. A record of this pty host whose terminal it closed meanwhile with `user`, `process`, or
    * `host` is removed; one it closed with `shutdown` stays. A record of a pty host that is gone (another process serves now) is
-   * pruned: its terminal ended with `shutdown` when that pty host stopped. Returns the terminals in which something may stand unsent.
+   * pruned: its terminal ended with `shutdown` when that pty host stopped. Returns what was typed in the terminals that run.
    */
   private async reconcile(client: PtyHostClient): Promise<[string, TerminalInput][]> {
     const { terminals, closed } = await client.request('list');

@@ -44,9 +44,9 @@ export class AgentParts {
     const { dataFolder, mediaFolder, version, accounts, projects, terminals, tell, log, now } = options;
     const events = this.events = new AgentEventFiles({ dataFolder, log, now });
     const sender = this.sender = new AgentSender({
-      write: (agent, data) => {
+      write: (agent, data, typing) => {
         const terminal = this.agents.find(agent)?.terminal;
-        return terminal && terminals ? terminals.write(terminal, data) : Promise.reject(new AgentsError(409, 'The agent does not run.'));
+        return terminal && terminals ? terminals.write(terminal, data, typing) : Promise.reject(new AgentsError(409, 'The agent does not run.'));
       },
       events, hash: promptHash, reportsTyping: () => terminals?.reportsTyping ?? false, log, now
     });

@@ -397,7 +397,7 @@ describe('input of the daemon, and what it hears of typing', () => {
     const daemon = () => {
       const terminals = new DaemonTerminals({ dataFolder: data, key, log: () => {} });
       terminals.onEvent = event => calls.push(event.type);
-      terminals.onTyped = (terminal, input) => calls.push(['typed', terminal, input.open]);
+      terminals.onTyped = (terminal, input) => calls.push(['typed', terminal, input.open, ...(input.message ? [input.message.id, input.at === 0] : [])]);
       terminals.onHost = () => calls.push(['host', terminals.reportsTyping]);
       return terminals;
     };
@@ -450,6 +450,25 @@ describe('input of the daemon, and what it hears of typing', () => {
       assert.equal(writes.join(''), '\x1b[Ihi');
       await second.dispose();
       assert.equal(second.reportsTyping, false, 'not without a connection');
+    });
+  });
+
+  test('a later daemon hears which message the one before it typed last, and a write says whether it was typed', async () => {
+    await hosted(async ({ writes, calls, start }) => {
+      const first = await start();
+      const { id } = await first.open({ shellPath: 'x' });
+      assert.equal(await first.write(id, 'one', { after: 0, message: { id: 'm1', hashes: ['h'] } }), true);
+      const ticket = await first.ticket(id, 'tab', 'session');
+      const tab = await attach(ticket.port, id, ticket.ticket, harness.daemonPort);
+      calls.length = 0;
+      await first.dispose();
+      const second = await start();
+      assert.deepEqual(calls.splice(0), [['typed', id, false, 'm1', true], ['host', true]], 'and that no person typed after it');
+      tab.input('x');
+      await waitUntil(() => calls.length, 5_000, 'typed');
+      assert.equal(await second.write(id, '\r', { after: 0 }), false);
+      assert.deepEqual(writes, ['one', 'x']);
+      assert.equal('input' in (await second.list()).terminals[0], false, 'the page does not get it');
     });
   });
 

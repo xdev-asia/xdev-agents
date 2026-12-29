@@ -170,17 +170,37 @@ export interface TerminalInfo {
   exited?: { code?: number };
   tabs: number;
   scrollback: number;
-  /** A daemon that starts later learns from it what it was not told. */
+  /** A daemon that starts later learns from it what it was not told, and what the one before it had typed. */
   input?: TerminalInput;
 }
 
-/**
- * The last thing that was put in and may still stand in an input field: a key of a person, or text of the daemon without an Enter after
- * it. `open`: it was not an Enter, so something may stand there also when the prompt before it was sent.
- */
-export interface TerminalInput {
+/** The last key of a person that the daemon did not know of when it typed last. `open`: it was not an Enter, so something may stand in the field. */
+export interface TerminalKey {
   at: number;
   open: boolean;
+}
+
+export interface TerminalInput extends TerminalKey {
+  /** 0 when there is no such key. */
+  at: number;
+  message?: TypedMessage;
+}
+
+/** The last message the daemon typed: not its text, but enough to know it again. */
+export interface TypedMessage {
+  id: string;
+  hashes: readonly string[];
+  /** When it was pasted, and when Enter was pressed after it. */
+  at: number;
+  enteredAt?: number;
+}
+
+/** What input of the daemon goes with. */
+export interface Typing {
+  /** The time up to which the daemon knows what a person typed. The input is refused when they typed later. */
+  after: number;
+  /** With the paste of a message. */
+  message?: Pick<TypedMessage, 'id' | 'hashes'>;
 }
 
 export interface ClosedInfo {
@@ -407,15 +427,25 @@ export class PtyHost extends EventEmitter {
     return info;
   }
 
-  /** Input of the daemon. The daemon hears before it of a key it was not told of yet, and at once of the next one. */
-  write(id: string, data: string): void {
+  /**
+   * Input of the daemon. The daemon hears before it of a key it was not told of yet, and at once of the next one. False when a person typed
+   * after the time in `typing`: a daemon that was busy presses Enter before it reads that they did, and only here both come in one order.
+   * Without `typing` it is written whatever they typed, and nothing is kept of it.
+   */
+  write(id: string, data: string, typing?: Typing): boolean {
     const terminal = this.need(id);
     if (terminal.exited) throw new Error(`Terminal ${id} has ended.`);
     if (terminal.typedUntold) this.tellTyped(terminal);
     terminal.typedToldAt = -Infinity;
-    // An Enter sends all that stands in the field.
-    terminal.input = data === '\r' ? undefined : { at: this.now(), open: true };
+    const { input } = terminal, at = this.now();
+    if (typing) {
+      if (input && input.at > typing.after) return false;
+      const message = typing.message ? { ...typing.message, at } : input?.message && { ...input.message, enteredAt: at };
+      // The daemon knew of the last key, so it is of no use to a later one.
+      terminal.input = message && { at: 0, open: false, message };
+    }
     terminal.pty.write(data);
+    return true;
   }
 
   resize(id: string, cols: number, rows: number): void {
@@ -518,15 +548,16 @@ export class PtyHost extends EventEmitter {
 
   /** A key of a person: told at once, then at most once a second, the last one too. */
   private typed(terminal: Hosted, bytes: Buffer): void {
-    terminal.input = { at: this.now(), open: bytes[bytes.length - 1] !== 0x0d };
+    const at = this.now();
+    terminal.input = { ...terminal.input, at, open: bytes[bytes.length - 1] !== 0x0d };
     terminal.typedUntold = true;
-    if (terminal.input.at - terminal.typedToldAt >= typedIntervalMs) this.tellTyped(terminal);
+    if (at - terminal.typedToldAt >= typedIntervalMs) this.tellTyped(terminal);
   }
 
   private tellTyped(terminal: Hosted): void {
     terminal.typedUntold = false;
     terminal.typedToldAt = this.now();
-    this.event({ event: 'typed', terminal: terminal.id, ...terminal.input });
+    if (terminal.input) this.event({ event: 'typed', terminal: terminal.id, at: terminal.input.at, open: terminal.input.open });
   }
 
   private exited(terminal: Hosted, code: number): void {
@@ -859,7 +890,7 @@ export class PtyHost extends EventEmitter {
         for (const [name, value] of Object.entries(env ?? {})) if (typeof value === 'string') match[name] = value;
         return { closed: this.closeWhere(match) };
       }
-      case 'write': this.write(text('terminal'), text('data')); return {};
+      case 'write': return { written: this.write(text('terminal'), text('data'), message.typing as Typing | undefined) };
       case 'resize': {
         const cols = whole(message.cols, 2, 1_000);
         const rows = whole(message.rows, 1, 500);

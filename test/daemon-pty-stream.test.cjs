@@ -438,7 +438,7 @@ async function typing() {
   const tab = await h.tab(info.id);
   const pty = h.ptys[0];
   return {
-    h, typed, id: info.id, tab, pty,
+    h, start, typed, id: info.id, tab, pty,
     pass: ms => { time += ms; },
     /** What the list says that may stand unsent. */
     unsent: () => { const { input } = h.host.list()[0]; return input && [input.at - start, input.open]; },
@@ -481,7 +481,7 @@ test('typed: the first key of a person is told at once, then at most once a seco
 });
 
 test('typed: a write of the daemon is preceded by the keys it was not told of, and the next key is told at once', async () => {
-  const { h, id, pty, typed, input, pass, unsent } = await typing();
+  const { h, start, id, pty, typed, input, pass, unsent } = await typing();
   try {
     await input('a');
     pass(100);
@@ -490,13 +490,50 @@ test('typed: a write of the daemon is preceded by the keys it was not told of, a
     pass(100);
     await h.daemon.request('write', { terminal: id, data: 'paste' });
     assert.deepEqual(typed.slice(1), [[100, true]], 'told before the answer to the write');
-    assert.deepEqual(unsent(), [200, true], 'text of the daemon may stand in the field too');
+    assert.deepEqual(unsent(), [100, true], 'input that is no message changes nothing in what is known of the person');
     pass(100);
     await input('c');
     assert.deepEqual(typed.slice(2), [[300, true]], 'told at once although less than a second went by');
-    await h.daemon.request('write', { terminal: id, data: '\r' });
+    await h.daemon.request('write', { terminal: id, data: '\r', typing: { after: start + 300 } });
     assert.equal(unsent(), undefined, 'an Enter of the daemon sends all of it');
     assert.equal(Buffer.concat(pty.writes).toString(), 'abpastec\r');
+  } finally {
+    await h.close();
+  }
+});
+
+test('typed: input of a daemon that does not know of a key yet is refused, and the key is told before the answer', async () => {
+  const { h, start, id, pty, typed, input, pass } = await typing();
+  const write = (data, after, message) => h.daemon.request('write', { terminal: id, data, typing: { after, message } });
+  const message = { id: 'm1', hashes: ['h1', 'h2'] };
+  const kept = () => { const { at, open, message: last } = h.host.list()[0].input; return [at && at - start, open, last && { ...last, at: last.at - start, ...(last.enteredAt ? { enteredAt: last.enteredAt - start } : {}) }]; };
+  try {
+    pass(10);
+    assert.deepEqual(await write('one', 0, message), { written: true });
+    assert.deepEqual(kept(), [0, false, { ...message, at: 10 }], 'no key, and the message');
+    pass(50);
+    // A person takes the field while the daemon is busy: it presses Enter before it reads that they typed.
+    await input('a');
+    pass(50);
+    await input('b');
+    assert.equal(typed.length, 1);
+    pass(50);
+    assert.deepEqual(await write('\r', 0), { written: false });
+    assert.deepEqual(typed.at(-1), [110, true], 'the last key was told although the second is not over');
+    assert.deepEqual(kept(), [110, true, { ...message, at: 10 }]);
+    assert.deepEqual(await write('two', start + 109, { id: 'm2', hashes: [] }), { written: false }, 'nor is a message pasted behind their text');
+    assert.equal(Buffer.concat(pty.writes).toString(), 'oneab');
+    assert.deepEqual(await write('\r', start + 110), { written: true }, 'a daemon that knows of the key decides itself');
+    assert.deepEqual(kept(), [0, false, { ...message, at: 10, enteredAt: 160 }]);
+    assert.equal(Buffer.concat(pty.writes).toString(), 'oneab\r');
+    pass(50);
+    await input('c');
+    assert.deepEqual(kept(), [210, true, { ...message, at: 10, enteredAt: 160 }]);
+    pass(1_000);
+    let told;
+    h.daemon.once('event', event => { told = event; });
+    await input('d');
+    assert.deepEqual(told, { event: 'typed', terminal: id, at: start + 1_210, open: true }, 'the event says nothing of the message');
   } finally {
     await h.close();
   }

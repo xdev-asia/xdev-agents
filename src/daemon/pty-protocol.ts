@@ -68,7 +68,8 @@ export const typedIntervalMs = 1_000;
 
 /**
  * What a pty host can do that an older one of the same protocol cannot; it says so in its hello. The protocol number stays, because
- * another one ends the open terminals at an update. `typed`: it tells the daemon that a person typed.
+ * another one ends the open terminals at an update. `typed`: it tells the daemon that a person typed, refuses input of the daemon that
+ * does not know of it yet, and keeps which message the daemon typed last.
  */
 export const hostFeatures: readonly string[] = ['typed'];
 

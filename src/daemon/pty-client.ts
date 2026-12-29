@@ -10,7 +10,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { emitter } from '../emitter';
-import type { ClosedInfo, OpenRequest, TerminalInfo, TerminalInput } from './pty-host';
+import type { ClosedInfo, OpenRequest, TerminalInfo, TerminalKey, Typing } from './pty-host';
 import {
   challenge, controlPath, controlSubprotocol, fromBase64, mintTicket, proof, ptyHostFile, ptyProtocolVersion, sameBytes, ticketKey,
   type PtySettings, type TerminalClosed, type TerminalEnv, type TerminalExit, type TerminalHandle
@@ -31,7 +31,8 @@ export interface PtyControlRequests {
   list: { body: Record<string, never>; result: { terminals: TerminalInfo[]; closed: ClosedInfo[] } };
   close: { body: { terminal: string; reason?: 'user' | 'host' }; result: { closed: boolean } };
   closeWhere: { body: { env: Record<string, string> }; result: { closed: number } };
-  write: { body: { terminal: string; data: string }; result: Record<string, never> };
+  /** `written`: false when it was refused because of `typing.after`; missing in the answer of a pty host without the feature `typed`. */
+  write: { body: { terminal: string; data: string; typing?: Typing }; result: { written?: boolean } };
   resize: { body: { terminal: string; cols: number; rows: number }; result: Record<string, never> };
   show: { body: { terminal: string }; result: Record<string, never> };
   closeSession: { body: { session: string }; result: { closed: number } };
@@ -50,7 +51,7 @@ export type PtyControlEvent =
   | { event: 'closed'; terminal: string; exit: TerminalExit }
   | { event: 'activity'; terminal: string }
   /** A person typed, told at once and then at most once a second, with what is known of the last key. Only with the feature `typed`. */
-  | { event: 'typed'; terminal: string } & TerminalInput;
+  | { event: 'typed'; terminal: string } & TerminalKey;
 
 export interface PtyHostRecord {
   pid: number;
