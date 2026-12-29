@@ -78,6 +78,12 @@ test('terminal launches clear inherited overrides and reject non-executable path
   assert.equal(await findTerminalExecutable('claude', './claude'), undefined);
 });
 
+test('a terminal is no part of the Claude Code session that the daemon was started from', () => {
+  const env = terminalProfileEnv({ provider: 'claude', configDir: 'config' });
+  for (const name of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_SSE_PORT']) assert.equal(env[name], null, name);
+  assert.equal('CLAUDE_CODE_ENABLE_TELEMETRY' in env, false, 'what the person sets for every session stays');
+});
+
 test('terminal accounts with identical labels use provider-specific home directories and IDs', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'xdev-terminal-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

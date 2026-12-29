@@ -259,6 +259,15 @@ export async function findTerminalExecutable(provider: TerminalProvider, preferr
 }
 
 /**
+ * What Claude Code 2.1.358 gives to the programs it runs. A daemon that was started from such a session hands them on, and an agent would take
+ * itself for a part of that session, with its token for messages.
+ */
+const ofAnotherSession = [
+  'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_CHILD_SESSION',
+  'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_PID', 'CLAUDE_EFFORT'
+];
+
+/**
  * The variables of a terminal of an account; `null` takes one away. For a linked folder that is the CLI's own (`~/.claude`) the variable of
  * the folder is taken away instead of set to it, because that is not the same for Claude Code: with the variable set it looks for
  * `.claude.json` in the folder instead of beside it, and on macOS for another entry of the keychain, so the person would not be signed in.
@@ -296,6 +305,7 @@ export function terminalProfileEnv({ provider, configDir, linked }: Pick<Termina
     CLAUDE_CODE_OAUTH_SCOPES: null,
     CLAUDE_CODE_USE_BEDROCK: null,
     CLAUDE_CODE_USE_VERTEX: null,
-    CLAUDE_CODE_USE_FOUNDRY: null
+    CLAUDE_CODE_USE_FOUNDRY: null,
+    ...Object.fromEntries(ofAnotherSession.map(name => [name, null]))
   };
 }
