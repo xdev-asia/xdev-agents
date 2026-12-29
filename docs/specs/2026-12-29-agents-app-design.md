@@ -34,7 +34,7 @@ Ideas are taken from amux, no code, text or pictures.
 
 - Use from a phone or another computer. That is part 2, after a security review: whoever reaches this page controls the computer.
 - Schedules, and going on by itself when a usage limit resets (part 3). Messages between agents (part 4).
-- Merge, push and deploy by xDev AI for these agents.
+- Merge, push and deploy by the app for these agents.
 - Agents on another computer.
 - Workflows with stages and gates, a plan that needs approval, and anything of an editor.
 
