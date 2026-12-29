@@ -48,7 +48,7 @@ export function terminalLaunch(input: LaunchInput): TerminalLaunchOptions {
   const { profile, action, platform, cli } = input;
   const signIn = action === 'signIn';
   const provider = profile.provider;
-  const args = terminalArguments(provider, action);
+  const args = terminalArguments(provider, action, profile.linked);
   const env = { ...terminalProfileEnv(profile), [variables.account]: terminalProfileId(profile) };
   if (input.capture) Object.assign(env, captureEnvironment(input.capture, signIn, platform));
   const settingsFile = input.settingsFile ?? input.capture?.settingsFile;

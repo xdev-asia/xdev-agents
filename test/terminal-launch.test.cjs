@@ -28,6 +28,13 @@ describe('terminalLaunch', () => {
     assert.equal('cwd' in launch('claude'), false);
   });
 
+  test('Codex of a linked account looks for its sign-in where it put it, which may be the keyring', () => {
+    const linked = { ...profile('codex'), configDir: '/home/me/.codex-work', linked: true };
+    assert.deepEqual(launch('codex', { profile: linked }).shellArgs, []);
+    assert.deepEqual(launch('codex', { profile: linked, action: 'signIn' }).shellArgs, ['login']);
+    assert.equal(launch('codex', { profile: linked }).env.CODEX_HOME, '/home/me/.codex-work');
+  });
+
   test('the name says the CLI, the action and the account, unless one is given', () => {
     assert.deepEqual(['open', 'bypass', 'signIn'].map(action => launch('claude', { action }).name), ['Claude Code · Work', 'Claude Code · Bypass · Work', 'Claude Code · Sign in · Work']);
     assert.equal(launch('codex', { name: 'Leader' }).name, 'Leader');

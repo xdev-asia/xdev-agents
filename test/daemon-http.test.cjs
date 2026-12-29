@@ -179,6 +179,7 @@ describe('unauthenticated routes', () => {
       'POST /api/terminals/resize',
       'GET /api/accounts',
       'POST /api/accounts/add',
+      'POST /api/accounts/link',
       'POST /api/accounts/rename',
       'POST /api/accounts/remove',
       'POST /api/accounts/open',

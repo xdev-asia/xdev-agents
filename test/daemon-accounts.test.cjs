@@ -58,6 +58,7 @@ function shell(port, secret) {
   return {
     accounts: () => call(port, '/api/accounts', { headers }),
     add: (provider, name) => post('/api/accounts/add', { provider, name }),
+    link: (provider, name, path) => post('/api/accounts/link', { provider, name, path }),
     rename: (account, name) => post('/api/accounts/rename', { account, name }),
     remove: account => post('/api/accounts/remove', { account }),
     open: body => post('/api/accounts/open', body),
@@ -155,7 +156,7 @@ describe('the Accounts API', () => {
     const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
     try {
       const origin = `http://127.0.0.1:${daemon.port}`;
-      for (const [method, path] of [['GET', '/api/accounts'], ['POST', '/api/accounts/add'], ['POST', '/api/accounts/rename'], ['POST', '/api/accounts/remove'], ['POST', '/api/accounts/open']]) {
+      for (const [method, path] of [['GET', '/api/accounts'], ['POST', '/api/accounts/add'], ['POST', '/api/accounts/link'], ['POST', '/api/accounts/rename'], ['POST', '/api/accounts/remove'], ['POST', '/api/accounts/open']]) {
         const body = method === 'POST' ? { provider: 'claude', name: 'x' } : undefined;
         assert.equal((await call(daemon.port, path, { method, headers: { Origin: origin }, body })).status, 401, `${method} ${path}`);
         assert.equal((await call(daemon.port, path, { method, headers: { Origin: origin, Authorization: `Bearer ${token()}` }, body })).status, 401, `${method} ${path} with a wrong secret`);
@@ -164,6 +165,28 @@ describe('the Accounts API', () => {
     } finally {
       await daemon.stop();
       remove(data);
+    }
+  });
+
+  test('links a sign-in folder of this computer, says so in the list without its path, and leaves it there when the account goes', { timeout: 60_000 }, async () => {
+    const data = folder(), own = folder();
+    const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
+    try {
+      const page = shell(daemon.port, (await signIn(daemon.port, readFileSync(join(data, 'daemon.key')))).secret);
+      writeFileSync(join(own, '.credentials.json'), '{}');
+      const linked = await page.link('claude', 'Mine', own);
+      assert.equal(linked.status, 200, linked.text);
+      assert.equal(linked.json.linked, true);
+      const listed = await page.accounts();
+      assert.deepEqual(listed.json.accounts.map(account => [account.id, account.linked]), [[linked.json.id, true]]);
+      assert.ok(!listed.text.includes(JSON.stringify(own).slice(1, -1)));
+      assert.equal((await page.link('claude', 'Again', own)).status, 409);
+      assert.equal((await page.link('claude', 'Long', join(own, 'x'.repeat(4_000)))).status, 400, 'a long path is read and refused, not cut off');
+      assert.equal((await page.remove(linked.json.id)).status, 200);
+      assert.deepEqual(readdirSync(own), ['.credentials.json']);
+    } finally {
+      await daemon.stop();
+      remove(data); remove(own);
     }
   });
 

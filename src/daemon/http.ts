@@ -328,6 +328,11 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await accounts(a => a.add(body))); },
     },
     {
+      method: 'POST', path: '/api/accounts/link', access: 'session',
+      // A path of 4,096 characters fits, in whatever way JSON writes it.
+      async handle(q, r) { const body = await readJson(q, 32 * 1024); json(r, 200, await accounts(a => a.link(body))); },
+    },
+    {
       method: 'POST', path: '/api/accounts/rename', access: 'session',
       async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await accounts(a => a.rename(body))); },
     },
