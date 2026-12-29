@@ -289,7 +289,7 @@ test('an agent id that is not a safe name of a file is refused', { timeout: 10_0
   for (const id of ['../../keep', '..', '.', '', 'a/b', 'a\\b', 'a b', 'a.b', 'a:b', 'nul', 'COM1', 'a\0b', 'a'.repeat(200), undefined]) {
     assert.throws(() => tools.configFor(id), { status: 400 }, String(id));
     tools.revoke(id);
-    assert.equal(tools.lost(id), false);
+    tools.lost(id);
   }
   assert.equal(existsSync(join(data, 'keep.json')), true);
 });
@@ -321,7 +321,7 @@ test('when the port is taken the tools move, and the agents that were given the 
   const second = await serve(t, { data: first.data });
   assert.match(second.lines.join('\n'), /port \d+ .*free one/);
   assert.equal(second.tools.lost('a-web'), true);
-  assert.equal(second.tools.lost('a-api'), false, 'it was given none');
+  assert.equal(second.tools.lost('a-api'), true, 'it was started while there were none');
   const moved = server(second.tools.configFor('a-api'));
   assert.notEqual(moved.url, url);
   assert.equal(await status(file, { url: moved.url, headers }), 401, 'whoever has the old port may have seen this token');

@@ -93,7 +93,7 @@ export class LoopbackTools implements AgentTools {
 
   lost(agent: string): boolean {
     const grant = this.grants.get(agent);
-    return !!this.server && !!grant && grant.url !== this.server.url;
+    return !!this.server && grant?.url !== this.server.url;
   }
 
   revoke(agent: string): void {

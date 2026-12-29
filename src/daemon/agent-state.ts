@@ -4,12 +4,15 @@
  * `idle` lets the daemon type into the terminal, where Enter means yes while a permission dialog is open. So where the events leave a
  * doubt, the answer is a state that is not `idle`.
  */
+import { ownPrompt } from './agent-prompt';
 import { limits, type AgentEvent, type AgentState, type Observed } from './agent-types';
 
-/** An event as the hook writes it, with two things only this file needs. */
+/** An event as the hook writes it, with what only this file needs. */
 export interface HookEvent extends AgentEvent {
   /** The subagent the hook ran in; undefined for the agent itself. */
   agent?: string;
+  /** The id of the prompt that began the turn. */
+  turn?: string;
   /** What still runs in the background at a `Stop`, each as `<type>:<id>`. */
   background?: string[];
 }
@@ -26,7 +29,7 @@ export function parseAgentEvent(line: string): HookEvent | undefined {
   let value: unknown;
   try { value = JSON.parse(line); } catch { return undefined; }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const { at, event, type, tool, detail, session, prompt, hash, last, agent, background } = value as Record<string, unknown>;
+  const { at, event, type, tool, detail, session, turn, prompt, hash, last, agent, background } = value as Record<string, unknown>;
   if (typeof at !== 'number' || !Number.isSafeInteger(at) || at < 0 || typeof event !== 'string' || !/^[A-Za-z]{1,64}$/.test(event)) return undefined;
   const result: HookEvent = { at, event };
   if (typeof type === 'string') result.type = cut(type, 200);
@@ -37,6 +40,7 @@ export function parseAgentEvent(line: string): HookEvent | undefined {
   if (typeof prompt === 'string') result.prompt = cut(prompt, limits.promptStart);
   if (typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash)) result.hash = hash;
   if (typeof last === 'string') result.last = cut(last, limits.lastMessage);
+  if (typeof turn === 'string' && turn) result.turn = cut(turn, 200);
   if (typeof agent === 'string' && agent) result.agent = cut(agent, 200);
   if (Array.isArray(background)) result.background = background.filter((task): task is string => typeof task === 'string').slice(0, 50).map(task => cut(task, 200));
   return result;
@@ -58,6 +62,10 @@ export interface Tracked extends Observed {
   dialogs: readonly Dialog[];
   /** The error that ended the last turn. */
   note?: string;
+  /** The ids of the last prompts in the order they began, when the last of them did, and the ids of the last ones that ended. */
+  begun: readonly string[];
+  begunAt: number;
+  over: readonly string[];
 }
 
 /** The dialogs a person has to answer, by the type of the notification. */
@@ -67,18 +75,23 @@ const ownWork = ['subagent', 'workflow'];
 const withoutQuestions = ['shell', 'monitor', 'MCP task'];
 /** A tool that ends this long after the turn did is one of a new turn: the hooks of one moment are not that far apart. */
 const newTurnMs = 1_000;
-const dialogLimit = 50;
+const dialogLimit = 50, turnLimit = 20;
+const withTurn = (turns: readonly string[], turn: string | undefined) => turn === undefined || turns.includes(turn) ? turns : [...turns, turn].slice(-turnLimit);
 
 export function tracked(observed: Observed): Tracked {
-  const { turn, dialogs, note } = observed as Partial<Tracked>;
-  if (turn && dialogs) return { ...observed, turn, dialogs, note };
-  if (observed.state === 'needs') return { ...observed, turn: 'working', dialogs: [{ detail: observed.detail }] };
-  return { ...observed, turn: observed.state, dialogs: [], note: observed.detail };
+  const { turn, dialogs, note, begun = [], begunAt = 0, over = [] } = observed as Partial<Tracked>;
+  const all = { ...observed, begun, begunAt, over };
+  if (turn && dialogs) return { ...all, turn, dialogs, note };
+  if (observed.state === 'needs') return { ...all, turn: 'working', dialogs: [{ detail: observed.detail }] };
+  return { ...all, turn: observed.state, dialogs: [], note: observed.detail };
 }
 
 /** `Observed` alone, for the others. */
-export function observedOf({ state, since, detail, session, last }: Observed): Observed {
-  return { state, since, ...(detail ? { detail } : {}), ...(session ? { session } : {}), ...(last === undefined ? {} : { last }) };
+export function observedOf({ state, since, detail, session, last, ended, promptAt }: Observed): Observed {
+  return {
+    state, since, ...(detail ? { detail } : {}), ...(session ? { session } : {}), ...(last === undefined ? {} : { last }),
+    ...(ended ? { ended } : {}), ...(promptAt === undefined ? {} : { promptAt })
+  };
 }
 
 /** What the state is after this event. The events come in the order of their times; agent-events.ts sees to that. */
@@ -89,12 +102,20 @@ export function nextObserved(observed: Observed, event: HookEvent): Tracked {
   const set = (change: Partial<Tracked>): Tracked => {
     const next = { ...before, session: before.session ?? event.session, ...change };
     const state = next.dialogs.length ? 'needs' : next.turn;
-    return { ...next, state, detail: next.dialogs.length ? next.dialogs[0].detail : next.note, since: state === before.state ? before.since : event.at };
+    // The end of a turn whose begin was not seen yet: another idle time than the one before, though the agent was never seen at work.
+    const anew = state === 'idle' && own && event.turn !== undefined && next.over !== before.over;
+    return { ...next, state, detail: next.dialogs.length ? next.dialogs[0].detail : next.note, since: state === before.state && !anew ? before.since : event.at };
   };
   const session = event.session ?? before.session;
   /** An event of the session before, told late. */
   const former = !!event.session && !!before.session && event.session !== before.session;
   const ofSubagents = before.dialogs.filter(dialog => dialog.agent !== undefined);
+  /**
+   * The hooks of one moment run side by side, so the end of a turn can have an earlier time than its prompt, or a later one than the prompt
+   * that came right after it. The ids tell which is which. An end that comes well after the last prompt counts, whatever its id is.
+   */
+  const over = withTurn(before.over, own ? event.turn : undefined);
+  const older = event.turn !== undefined && before.begun.includes(event.turn) && before.begun.at(-1) !== event.turn && event.at - before.begunAt <= newTurnMs;
   const endOfSubagent = () => set({ dialogs: before.dialogs.filter(dialog => dialog.agent !== agent) });
 
   switch (event.event) {
@@ -102,13 +123,19 @@ export function nextObserved(observed: Observed, event: HookEvent): Tracked {
       // Compacting the conversation starts a session too, also by itself in the middle of a turn.
       return type === 'compact' ? set({ session }) : set({ turn: 'idle', dialogs: [], note: undefined, session });
 
-    case 'UserPromptSubmit':
+    case 'UserPromptSubmit': {
       // Also the report of a subagent, which can come while another one has a question on the screen.
-      return own ? set({ turn: 'working', dialogs: ofSubagents, note: undefined, session }) : before;
+      if (!own) return before;
+      const promptAt = ownPrompt(event.prompt) ? before.promptAt : Math.max(before.promptAt ?? 0, event.at);
+      if (event.turn !== undefined && before.over.includes(event.turn)) return set({ promptAt });
+      return set({
+        turn: 'working', dialogs: ofSubagents, note: undefined, ended: undefined, session, promptAt, begun: withTurn(before.begun, event.turn), begunAt: event.at
+      });
+    }
 
     case 'PermissionRequest': {
       const dialogs = [...before.dialogs, { agent, tool: event.tool ?? '', detail: event.detail }].slice(0, dialogLimit);
-      return own ? set({ turn: 'working', dialogs, note: undefined, session }) : set({ turn: before.turn === 'stopped' ? 'unknown' : before.turn, dialogs });
+      return own ? set({ turn: 'working', dialogs, note: undefined, ended: undefined, session }) : set({ turn: before.turn === 'stopped' ? 'unknown' : before.turn, dialogs });
     }
 
     case 'Notification':
@@ -125,7 +152,7 @@ export function nextObserved(observed: Observed, event: HookEvent): Tracked {
       if (index >= 0) return set({ dialogs: before.dialogs.filter((_, at) => at !== index) });
       // A turn can begin without a prompt: after a typed `!` command, and when a hook of the project sends the agent on after its Stop.
       const ended = before.turn === 'idle' || before.turn === 'limit';
-      if (own && (before.turn === 'unknown' || (ended && event.at - before.since > newTurnMs))) return set({ turn: 'working', note: undefined, session });
+      if (own && (before.turn === 'unknown' || (ended && event.at - before.since > newTurnMs))) return set({ turn: 'working', note: undefined, ended: undefined, session });
       return before;
     }
 
@@ -135,10 +162,12 @@ export function nextObserved(observed: Observed, event: HookEvent): Tracked {
     case 'Stop': {
       if (!own) return endOfSubagent();
       if (former || before.turn === 'stopped') return before;
+      if (older) return set({ over, last: event.last });
       const types = event.background?.map(task => task.slice(0, task.indexOf(':')));
+      // With a subagent in the background the agent goes on by itself when that one reports, and until then a dialog can open any moment.
+      const goesOn = types?.some(name => ownWork.includes(name));
       return set({
-        // With a subagent in the background the agent goes on by itself when that one reports, and until then a dialog can open any moment.
-        turn: types?.some(name => ownWork.includes(name)) ? 'working' : 'idle',
+        turn: goesOn ? 'working' : 'idle', ended: goesOn ? undefined : 'answer', over,
         dialogs: !types || types.some(name => !withoutQuestions.includes(name)) ? ofSubagents : [],
         note: undefined, last: event.last
       });
@@ -147,13 +176,15 @@ export function nextObserved(observed: Observed, event: HookEvent): Tracked {
     case 'StopFailure':
       if (!own) return endOfSubagent();
       if (former || before.turn === 'stopped') return before;
-      return set({ turn: type === 'rate_limit' ? 'limit' : 'idle', dialogs: ofSubagents, note: event.last && oneLine(event.last), last: event.last });
+      if (older) return set({ over, last: event.last });
+      return set({ turn: type === 'rate_limit' ? 'limit' : 'idle', ended: 'error', over, dialogs: ofSubagents, note: event.last && oneLine(event.last), last: event.last });
 
     case 'Interrupt': {
       if (former || before.turn === 'stopped') return before;
+      if (older) return set({ over });
       // A no to a subagent's question answers the one that is on the screen.
       const denied = type === 'permission_denied' && ofSubagents.length === before.dialogs.length;
-      return set({ turn: 'idle', dialogs: denied ? ofSubagents.slice(1) : ofSubagents, note: undefined });
+      return set({ turn: 'idle', ended: 'interrupt', over, dialogs: denied ? ofSubagents.slice(1) : ofSubagents, note: undefined });
     }
 
     case 'SessionEnd':

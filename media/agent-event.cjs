@@ -72,7 +72,7 @@ function eventOf(input) {
   const result = {
     // The start of this program: closer to the event than now, and not later for a hook that Node.js was slow to start for.
     at: Math.round(performance.timeOrigin), event, type: text(input[typeField[event]]), tool: text(input.tool_name),
-    session: text(input.session_id), agent: text(input.agent_id)
+    session: text(input.session_id), turn: text(input.prompt_id), agent: text(input.agent_id)
   };
   if (['PermissionRequest', 'PostToolUse', 'PostToolUseFailure'].includes(event)) result.detail = about(input);
   if (event === 'Notification') result.detail = cut(line(input.message), 200) || undefined;

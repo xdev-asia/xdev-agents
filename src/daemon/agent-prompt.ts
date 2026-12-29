@@ -26,6 +26,9 @@ function trimNewLines(value: string): string {
   return value.slice(start, end);
 }
 
+/** A prompt that the CLI wrote itself, such as the report of a subagent: it begins with an element whose name has a hyphen. */
+export const ownPrompt = (prompt: string | undefined) => /^\s*<[a-z]+(?:-[a-z]+)+[\s>]/.test(prompt ?? '');
+
 export function promptHash(text: string): string {
   return createHash('sha256').update(plainPrompt(text)).digest('hex');
 }

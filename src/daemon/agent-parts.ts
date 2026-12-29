@@ -73,7 +73,8 @@ export class AgentParts {
     events.onState = (agent, observed) => {
       const { state } = agents.status(agent);
       sender.state(agent, state);
-      tasks.state(agent, { ...observed, state });
+      // Several events of one look: a state that is over already ends no turn; what came after it is told next.
+      if (events.observed(agent).state === observed.state) tasks.state(agent, { ...observed, state });
       agents.changed(agent);
     };
     sender.onMessage = (agent, message, state) => tasks.message(agent, message, state);

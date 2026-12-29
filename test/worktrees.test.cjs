@@ -207,6 +207,30 @@ describe('remove', () => {
     });
   }
 
+  test('keeps the last trace of a commit: one that the person took off their branch, and one that was made without a branch', async () => {
+    const repo = repository('traces'), first = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'second');
+    const alone = await make(repo), unused = await make(repo), deleted = await make(repo), second = git(repo, 'rev-parse', 'HEAD');
+    for (const { path, branch } of [unused, deleted]) {
+      git(path, 'switch', '-q', '--detach');
+      git(path, 'commit', '-q', '--allow-empty', '-m', 'without a branch');
+      git(path, 'switch', '-q', branch);
+    }
+    rmSync(deleted.path, { recursive: true, force: true });
+    for (const worktree of [unused, deleted]) assert.deepEqual(await worktrees().remove(worktree), { kept: true });
+    // With a branch on it the commit is safe.
+    git(repo, 'branch', 'found', git(unused.path, 'rev-parse', 'HEAD@{1}'));
+    assert.deepEqual(await worktrees().remove(unused), { kept: false });
+
+    git(repo, 'reset', '-q', '--hard', first);
+    git(repo, 'branch', '-D', 'found');
+    git(repo, 'update-ref', '-d', `refs/heads/${deleted.branch}`);
+    assert.deepEqual(await worktrees().remove(alone), { kept: true });
+    assert.equal(git(repo, 'for-each-ref', '--format=%(refname:short)', '--contains', second), alone.branch);
+    git(repo, 'reset', '-q', '--hard', second);
+    assert.deepEqual(await worktrees().remove(alone), { kept: false });
+  });
+
   test('keeps a new file also when the settings of git hide new files', async () => {
     const repo = repository('hidden');
     git(repo, 'config', 'status.showUntrackedFiles', 'no');

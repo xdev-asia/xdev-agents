@@ -192,10 +192,13 @@ describe('an agent is made', () => {
     const second = folder();
     try {
       await w.projects.add({ path: second });
-      assert.equal((await w.add({ project: second })).name, 'backend', 'another project has its own names');
-      await assert.rejects(w.add({ name: 'x', project: second, bypass: true }), refused(403, /Trust this project/));
+      const made = w.calls.length;
+      await assert.rejects(w.add({ project: second }), refused(403, /Trust this project .* worktree/), 'git runs programs that the repository names');
+      assert.equal(w.calls.length, made);
+      assert.equal((await w.add({ project: second, worktree: false })).name, 'backend', 'another project has its own names');
+      await assert.rejects(w.add({ name: 'x', project: second, worktree: false, bypass: true }), refused(403, /Trust this project/));
       remove(second);
-      await assert.rejects(w.add({ name: 'x', project: second }), refused(409, /is not there/));
+      await assert.rejects(w.add({ name: 'x', project: second, worktree: false }), refused(409, /is not there/));
     } finally { remove(second); }
     assert.equal(w.kept().length, 2, 'nothing of the refused ones was kept');
   });
@@ -249,6 +252,19 @@ describe('a start', () => {
     assert.deepEqual(w.events.calls, [['forget', id], ['follow', id], ['started', id]], 'no event of an earlier run stays');
     const answers = JSON.stringify([agent, await w.agents.list(), w.told]);
     for (const secret of [sessionId, 'tools-', 'settings-of-agent', 'XDEV_AGENTS']) assert.equal(answers.includes(secret), false, `${secret} is not for the page`);
+  });
+
+  given('works without the tools when they are not running, and says so; another failure of them stops it', async w => {
+    const { id } = await w.add(), { configFor } = w.tools;
+    w.tools.configFor = () => { throw new AgentsError(503, 'The tools of the agents are not running.'); };
+    assert.match((await w.start(id)).status.detail, /no tools/);
+    assert.doesNotMatch(w.terminals.args(), /mcp-config/);
+    await w.stop(id);
+    w.tools.configFor = () => { throw new Error('no space'); };
+    await assert.rejects(w.start(id), /no space/);
+    w.tools.configFor = configFor;
+    assert.equal((await w.start(id)).status.detail, undefined);
+    assert.match(w.terminals.args(), /mcp-config/);
   });
 
   given('goes on with the conversation once there is one, and otherwise begins a new session', async w => {

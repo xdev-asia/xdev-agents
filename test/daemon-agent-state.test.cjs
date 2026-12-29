@@ -124,6 +124,36 @@ describe('the end of a turn', () => {
     assert.equal(states([...ended, { ...used({ agent: 'a1' }), at: at + 3_000 }]).at(-1), 'idle', 'a subagent is not the agent');
   });
 
+  test('the hooks of one moment come in any order: the ids of the prompts tell which turn ended', () => {
+    const at = clock += 5_000;
+    const before = run([start(), prompt({ at, turn: 'a' })]).at(-1);
+    // The next prompt followed at once, and its hook was quicker than that of the end before it.
+    const next = [prompt({ at: at + 3_000, turn: 'b' }), stop({ at: at + 3_020, turn: 'a', last: 'A' })];
+    assert.deepEqual(states(next, before), ['working', 'working']);
+    assert.deepEqual(states([...next, stop({ at: at + 3_100, turn: 'b' })], before).at(-1), 'idle');
+    for (const [name, more] of [['StopFailure', { type: 'rate_limit' }], ['Interrupt', { type: 'user_interrupt' }]]) {
+      assert.deepEqual(states([next[0], event(name, { at: at + 3_020, turn: 'a', ...more })], before), ['working', 'working'], name);
+    }
+    // A text that was typed into a running turn: whichever id the end has, it is the end.
+    assert.deepEqual(states([next[0], stop({ at: at + 9_000, turn: 'a' })], before), ['working', 'idle']);
+    // One turn that was over within the time its first hook took to start.
+    const short = run([start(), stop({ at, turn: 'c', last: 'C' }), prompt({ at: at + 5, turn: 'c' })]).at(-1);
+    assert.deepEqual([short.state, short.ended, short.last, short.promptAt, short.since], ['idle', 'answer', 'C', at + 5, at], 'idle since this turn');
+    // Without ids, as an older Claude Code may write them, the times decide.
+    assert.deepEqual(states([start(), stop({ at }), prompt({ at: at + 5 })]), ['idle', 'idle', 'working']);
+  });
+
+  test('says how the last turn ended, and when a person or the daemon last sent something', () => {
+    const at = clock += 5_000;
+    const seen = run([
+      start(), prompt({ at, turn: 'a' }), stop({ turn: 'a' }), prompt({ turn: 'b', prompt: '<agent-message from="x">\nDone' }), event('StopFailure', { type: 'server_error', turn: 'b' }),
+      prompt({ at: at + 90_000, turn: 'c' }), event('Interrupt', { type: 'user_interrupt', turn: 'c' }), start({ type: 'clear' })
+    ]);
+    assert.deepEqual(seen.map(({ ended }) => ended), [undefined, undefined, 'answer', undefined, 'error', undefined, 'interrupt', 'interrupt']);
+    assert.deepEqual(seen.map(({ promptAt }) => promptAt && promptAt - at), [undefined, 0, 0, 0, 0, 90_000, 90_000, 90_000]);
+    assert.equal(run([prompt(), stop({ background: ['subagent:1'] })]).at(-1).ended, undefined, 'the agent goes on by itself');
+  });
+
   test('compacting the conversation starts a session in the middle of a turn', () => {
     assert.deepEqual(states([start(), prompt(), start({ type: 'compact' }), stop(), start({ type: 'compact' })]), ['idle', 'working', 'working', 'idle', 'idle']);
   });

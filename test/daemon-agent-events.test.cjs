@@ -1,6 +1,6 @@
 // The files of the hooks (src/daemon/agent-events.ts): read once, in order, whatever becomes of them.
 const assert = require('node:assert/strict');
-const { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } = require('node:fs');
+const { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { dirname, join } = require('node:path');
 const { test, describe, beforeEach, afterEach } = require('node:test');
@@ -45,7 +45,7 @@ describe('the event files', () => {
     files.follow(agent);
     const observed = files.observed(agent);
     assert.deepEqual([observed.state, observed.detail], ['needs', 'Allow Write "hello.txt"?']);
-    assert.deepEqual(Object.keys(observed).sort(), ['detail', 'last', 'session', 'since', 'state']);
+    assert.deepEqual(Object.keys(observed).sort(), ['detail', 'last', 'promptAt', 'session', 'since', 'state']);
     assert.deepEqual([events, states], [[], []]);
     append(line('Interrupt', { session: undefined }));
     assert.equal(files.refresh(agent).state, 'idle');
@@ -144,6 +144,46 @@ describe('the event files', () => {
     append(line('SessionStart', { at: now + 100, type: 'clear', session: 's2' }) + line('SessionEnd', { at: now + 60, type: 'clear' }));
     assert.deepEqual([files.refresh(agent).state, files.observed(agent).session], ['idle', 's2']);
     assert.deepEqual(seen(), ['SessionStart idle', 'UserPromptSubmit working', 'Stop working', 'SessionStart idle', 'SessionEnd idle']);
+  });
+
+  test('a question that is written late is never put in front of an end that was read: the agent is not taken for idle', () => {
+    files.follow(agent);
+    append(line('SessionStart', { at: now - 5_000 }) + line('UserPromptSubmit', { at: now - 4_000, turn: 'p1' }) + line('Stop', { at: now, turn: 'p1' }));
+    assert.equal(files.refresh(agent).state, 'idle');
+    append(line('PermissionRequest', { at: now - 20, tool: 'Bash', detail: 'Allow?', turn: 'p1' }));
+    assert.deepEqual([files.refresh(agent).state, files.observed(agent).detail], ['needs', 'Allow?']);
+    append(line('Stop', { at: now + 50, turn: 'p1', background: [] }) + line('Notification', { at: now - 100, type: 'permission_prompt', detail: 'Again?' }));
+    assert.equal(files.refresh(agent).state, 'needs');
+  });
+
+  test('a turn whose prompt is written after its end, or has a later time, is over', () => {
+    for (const [late, at] of [['written late', now - 10], ['later by its time', now + 10]]) {
+      files.follow(agent);
+      append(line('SessionStart', { at: now - 5_000 }) + line('StopFailure', { at: now, turn: 'p1', type: 'server_error', last: 'API Error' }));
+      files.refresh(agent);
+      append(line('UserPromptSubmit', { at, turn: 'p1', prompt: 'x' }));
+      const { state, ended, promptAt } = files.refresh(agent);
+      assert.deepEqual([state, ended, promptAt], ['idle', 'error', at], late);
+      files.forget(agent);
+    }
+  });
+
+  test('while the file cannot be read the state is unknown: a question may stand in it', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+    files.follow(agent);
+    append(line('SessionStart'));
+    assert.equal(files.refresh(agent).state, 'idle');
+    append(line('PermissionRequest', { tool: 'Bash', detail: 'Allow?' }));
+    chmodSync(files.file(agent), 0);
+    now += 100;
+    const { state, since, detail } = files.refresh(agent);
+    assert.deepEqual([state, since], ['unknown', now]);
+    assert.match(detail, /cannot be read/);
+    now += 100;
+    assert.equal(files.refresh(agent).since, now - 100);
+    chmodSync(files.file(agent), 0o600);
+    assert.deepEqual([files.refresh(agent).state, files.observed(agent).detail], ['needs', 'Allow?']);
+    assert.deepEqual(states.map(([, state]) => state), ['idle', 'unknown', 'needs']);
+    assert.equal(logged.length, 1);
   });
 
   test('a clock that was set back does not stop the state', () => {

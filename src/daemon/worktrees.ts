@@ -197,6 +197,7 @@ export class GitWorktrees implements Worktrees {
     const tip = await this.git(repo, ['for-each-ref', '--format=%(objectname)', ref]);
     if (!tip) return !folder;
     if (await this.git(repo, ['rev-list', '--max-count=1', `${base}..${tip}`]) !== '') return false;
+    if (await this.holdsAlone(repo, path, ref, tip, !!folder)) return false;
 
     if (folder) {
       if (!folder.isDirectory() || !await sameFolder(path, join(await realpath(this.root), basename(path)))) return false;
@@ -222,6 +223,19 @@ export class GitWorktrees implements Worktrees {
     return true;
   }
 
+  /**
+   * Whether a commit would be lost with the branch and the worktree: the one the branch is on, when the person has taken their own branch
+   * back since, or one that was made in the worktree without a branch. Git forgets where a worktree has been when it removes it.
+   */
+  private async holdsAlone(repo: string, path: string, ref: string, tip: string, folder: boolean): Promise<boolean> {
+    const name = basename(path), common = resolve(repo, await this.git(repo, ['rev-parse', '--git-common-dir']));
+    const been = folder ? await this.git(path, ['log', '--walk-reflogs', '--format=%H', 'HEAD', '--'])
+      : existsSync(join(common, 'worktrees', name)) ? await this.git(repo, ['log', '--walk-reflogs', '--format=%H', `worktrees/${name}/HEAD`, '--']) : '';
+    const commits = [...new Set([tip, ...been.split('\n').filter(Boolean)])];
+    // Without --single-worktree the HEAD of this very worktree would count as a place where the commit is safe.
+    return await this.git(repo, ['rev-list', '--max-count=1', '--single-worktree', '--stdin', '--not', `--exclude=${ref}`, '--all'], undefined, `${commits.join('\n')}\n`) !== '';
+  }
+
   /** Whether the worktree is the one of this repository, on its own branch, with every file as it is committed. */
   private async isUnused(repo: string, path: string, ref: string): Promise<boolean> {
     // Without its `.git` file git would answer for a repository further up.
@@ -238,7 +252,7 @@ export class GitWorktrees implements Worktrees {
   private get filesMs(): number { return this.options.filesMs ?? 300_000; }
 
   /** The output of a git command in `folder`, without the new line at its end; throws a `GitFailure`. */
-  private git(folder: string, args: readonly string[], ms = this.options.lookMs ?? 30_000): Promise<string> {
+  private git(folder: string, args: readonly string[], ms = this.options.lookMs ?? 30_000, input = ''): Promise<string> {
     return new Promise((done, fail) => {
       let program: string;
       try { program = (this.options.git ?? gitProgram)(); } catch (error) { fail(new GitFailure('missing', String(error))); return; }
@@ -253,7 +267,8 @@ export class GitWorktrees implements Worktrees {
         else if (error.code === 'ENOENT' as unknown) fail(new GitFailure('missing', error.message));
         else fail(new GitFailure(error.killed ? 'late' : 'failed', reason(stderr)));
       });
-      child.stdin?.end();
+      // A git that ended before it read this says so with its code.
+      child.stdin?.on('error', () => undefined).end(input);
     });
   }
 }

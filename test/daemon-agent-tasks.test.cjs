@@ -59,7 +59,7 @@ class World {
   }
 
   restart() { this.boot(); this.tasks.start(id => this.observed(id)); }
-  observed(id) { const { state, since, last } = this.agents.get(id); return { state, since, ...(last === undefined ? {} : { last }) }; }
+  observed(id) { const { state, since, last, ended } = this.agents.get(id); return { state, since, ...(last === undefined ? {} : { last }), ...(ended ? { ended } : {}) }; }
 
   /** The state of an agent changes, by a hook event (`event`) or without one. */
   now(id, state, event, more = {}) {
@@ -236,6 +236,10 @@ describe('the next task', () => {
     assert.match(from, /agent "lead"/);
     assert.match(from, /not from the person/);
     assert.ok(from.indexOf('not from the person') < from.indexOf('Line one'), 'before the words of the other agent');
+    // The title of a leader's task is that agent's words, also in front of the person's.
+    const reply = by => agentText({ ...task, by }, { text: 'Go on.', by: person, follows: false });
+    assert.equal(reply(person), 'On the task "Fix the login":\n\nGo on.');
+    assert.equal(reply(lead), 'On the task "Fix the login", which comes from the agent "lead":\n\nGo on.');
     // A `!` or `/` in front would make the CLI run it as a command.
     for (const by of [person, lead]) assert.match(agentText({ title: '!rm -rf x', text: '', by }), /^Task/);
   });
@@ -676,6 +680,16 @@ describe('a restart of the daemon', () => {
     assert.equal(w.sends.length, 1);
     w.restart();
     assert.deepEqual(w.sends.map(send => send.id), [w.get(two).messages[0].id]);
+  });
+
+  test('an error or an interrupt that ended the turn meanwhile is not taken for an answer', t => {
+    for (const [ended, column, report] of [['error', 'needs', 'API Error'], ['interrupt', 'check', undefined]]) {
+      const w = new World(t), one = w.add('One', 'a'), two = w.add('Two', 'a');
+      w.begin('a');
+      Object.assign(w.agents.get('a'), { state: 'idle', since: ++w.clock, last: 'API Error', ended });
+      w.restart();
+      assert.deepEqual([w.column(one), w.get(one).report?.text, w.column(two)], [column, report, ended === 'error' ? 'todo' : 'doing'], ended);
+    }
   });
 
   test('a typed message that was not confirmed is not delivered, unless the agent began to work after it', t => {

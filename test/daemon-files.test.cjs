@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const fs = require('node:fs');
+const { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } = fs;
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
@@ -103,5 +104,14 @@ test('writing a private file replaces the old one and leaves no temporary file',
   writePrivateFile(path, 'new');
   assert.equal(readFileSync(path, 'utf8'), 'new');
   assertPrivate(path);
+  // A disk that is nearly full takes a part of each write and says so in its answer only.
+  const { writeSync } = fs;
+  fs.writeSync = (fd, buffer, offset = 0, length = buffer.length - offset, ...more) => writeSync(fd, buffer, offset, Math.min(length, 1_000), ...more);
+  try {
+    writePrivateFile(path, 'x'.repeat(10_000));
+  } finally {
+    fs.writeSync = writeSync;
+  }
+  assert.equal(readFileSync(path, 'utf8').length, 10_000);
   assert.deepEqual(readdirSync(folder), ['private.json']);
 }));

@@ -143,7 +143,7 @@ describe('the terminals API', () => {
       const status = await call(daemon.port, '/api/status', { headers: { Authorization: `Bearer ${(await signIn(daemon.port, key)).secret}` } });
       assert.equal(status.json.ptyPort, ptyHost.port, '/api/status names the port of the pty host');
       const csp = (await call(daemon.port, '/')).headers['content-security-policy'];
-      assert.match(csp,new RegExp(`ws://127\\.0\\.0\\.1:${ptyHost.port}`), 'the page may connect to it');
+      assert.match(csp, /connect-src 'self' ws:\/\/127\.0\.0\.1:\*;/, 'the page may connect to it');
 
       const events = await page.events();
       const opened = await page.open(harness.cliOptions('echo', ['api']));

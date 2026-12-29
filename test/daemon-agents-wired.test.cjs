@@ -103,6 +103,15 @@ describe('the agents in a daemon', { skip, timeout: 120_000 }, () => {
     await until(() => task(behind).column === 'check', () => `the task behind it\n${show()}`);
   });
 
+  test('turns that are over before their first hook has written anything leave the agent idle', async () => {
+    for (const end of ['FAIL', 'QUIET', 'FAIL', 'QUIET', 'FAIL', 'QUIET']) {
+      const quick = give('b', `QUICK ${end}`);
+      await until(() => task(quick).column === (end === 'FAIL' ? 'needs' : 'check'), () => `the end of ${end}\n${show()}`);
+      parts().tasks.close({ task: quick }, { kind: 'person' });
+      await until(async () => await state('b') === 'idle', () => `the agent to be idle\n${show()}`);
+    }
+  });
+
   test('the daemon stops while an agent works: the agent goes on, and the next daemon knows how it ended', async () => {
     const slow = give('a', 'SLOW work');
     await until(async () => await state('a') === 'working', () => `the work\n${show()}`);
@@ -117,6 +126,18 @@ describe('the agents in a daemon', { skip, timeout: 120_000 }, () => {
     const after = give('a', 'One more');
     await until(() => task(after).column === 'check', () => `a task for an agent of the daemon before\n${show()}\n${lines.slice(-10).join('\n')}`);
     assert.equal(task(after).report.kind, 'done', 'it still reaches the tools');
+  });
+
+  test('an error that ends a turn while the daemon is stopped keeps the tasks behind it too', async () => {
+    const fails = give('a', 'SLOW, then FAIL'), behind = give('a', 'Behind the error');
+    await until(() => task(fails).messages[0]?.state === 'delivered', () => `the prompt\n${show()}`);
+    await daemon.stop();
+    await new Promise(resolve => setTimeout(resolve, 1_800));
+    await start();
+    await until(() => task(fails).column === 'needs', () => `the error\n${show()}`);
+    assert.deepEqual([task(fails).report.text, task(behind).column], ['Please run /login', 'todo']);
+    parts().tasks.close({ task: fails, dropped: true }, { kind: 'person' });
+    await until(() => task(behind).column === 'check', () => `the task behind it\n${show()}`);
   });
 
   test('stopped and started again it goes on with the same conversation', async () => {

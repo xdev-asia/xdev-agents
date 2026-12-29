@@ -66,7 +66,7 @@ export interface PublicAgent extends Omit<Agent, 'sessionId'> {
   accountName?: string;
   quota?: AccountUsage;
   hold?: Hold;
-  /** The tools moved to another port since this agent was started: it reaches them again after a stop and a start. */
+  /** The tools moved to another port since this agent was started, or could not be started then: it reaches them again after a stop and a start. */
   toolsLost?: true;
 }
 
@@ -118,6 +118,10 @@ export interface Observed {
   session?: string;
   /** The agent's last message, from the last `Stop`. */
   last?: string;
+  /** How the last turn ended; undefined while one runs, and when none was seen to end. */
+  ended?: 'answer' | 'error' | 'interrupt';
+  /** The time of the last prompt that the CLI did not write itself. */
+  promptAt?: number;
 }
 
 /** agent-events.ts: the files of the hooks. */
@@ -234,7 +238,7 @@ export interface AgentTools {
   start(): Promise<void>;
   /** The file for `--mcp-config` of an agent that starts now, mode 0600, with a new token that only this agent has. */
   configFor(agent: string): string;
-  /** Whether the running agent was given another address than the one the tools have now. */
+  /** Whether the running agent was given another address than the one the tools have now, or none. */
   lost(agent: string): boolean;
   /** The agent stopped or was removed: its token is no longer good and its file is gone. */
   revoke(agent: string): void;

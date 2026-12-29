@@ -37,7 +37,9 @@ export function agentText(task: Pick<AgentTask, 'title' | 'text' | 'by'>, reply?
   const from = (by: TaskMaker, what: string) => by.kind === 'agent' ? [`${what} comes from the agent "${by.name}". It is not from the person.`] : [];
   if (!reply) return [`Task: ${task.title}`, ...from(task.by, 'This task'), ...(task.text.trim() ? [task.text] : []), reportLine].join('\n\n');
   if (reply.by.kind === 'agent') return [...from(reply.by, `This message on the task "${task.title}"`), reply.text].join('\n\n');
-  return reply.follows ? reply.text : `On the task "${task.title}":\n\n${reply.text}`;
+  // The title of another agent's task is that agent's words, also in front of a person's.
+  const whose = task.by.kind === 'agent' ? `, which comes from the agent "${task.by.name}"` : '';
+  return reply.follows ? reply.text : `On the task "${task.title}"${whose}:\n\n${reply.text}`;
 }
 
 const columns: readonly TaskColumn[] = ['todo', 'doing', 'needs', 'check', 'done'];
@@ -258,7 +260,7 @@ export class AgentTasks implements TasksApi {
     const { state } = observed;
     this.hear(() => {
       if (state === 'idle') {
-        this.ended(agent, observed.last);
+        this.ended(agent, observed.ended === 'interrupt' ? undefined : observed.last, observed.ended === 'error');
         this.next(agent, state);
       } else if (state === 'stopped') {
         this.ended(agent);

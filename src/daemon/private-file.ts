@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, closeSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
@@ -113,7 +113,14 @@ export function writePrivateFile(path: string, content: string | Buffer): void {
     closeSync(fd);
     restrictNewFile(temp);
     const out = openSync(temp, 'w');
-    try { writeSync(out, typeof content === 'string' ? Buffer.from(content, 'utf8') : content); } finally { closeSync(out); }
+    try {
+      // `writeSync` may write only a part, on a disk that is nearly full, and says so in its answer alone.
+      writeFileSync(out, typeof content === 'string' ? Buffer.from(content, 'utf8') : content);
+      // Or a power cut after the rename could leave an empty file in the place of the good one.
+      fsyncSync(out);
+    } finally {
+      closeSync(out);
+    }
     renameSync(temp, path);
   } catch (error) {
     rmSync(temp, { force: true });

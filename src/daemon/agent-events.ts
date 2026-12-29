@@ -41,6 +41,8 @@ interface Watched {
   history: { event: HookEvent; after: Tracked }[];
   /** Its terminal is gone. */
   ended: boolean;
+  /** Since when a file of it cannot be read: a question may stand in there. */
+  blindSince?: number;
   /** When its terminal opened, until the first event. */
   startedAt?: number;
   /** What `onState` was told last. */
@@ -48,6 +50,8 @@ interface Watched {
 }
 
 const nothing: Observed = { state: 'unknown', since: 0 };
+/** A question that is told late is put behind what is known, or an end of a turn with a later time would hide it. */
+const asks = ({ event }: HookEvent) => event === 'PermissionRequest' || event === 'Notification';
 const isStart = ({ event, type }: HookEvent) => event === 'SessionStart' && type !== 'clear' && type !== 'compact';
 
 export class AgentEventFiles implements AgentEvents {
@@ -196,7 +200,8 @@ export class AgentEventFiles implements AgentEvents {
   }
 
   private look(watched: Watched): void {
-    for (const event of this.readNew(watched)) {
+    const wasBlind = watched.blindSince !== undefined, added = this.readNew(watched);
+    for (const event of added) {
       this.add(watched, event);
       const observed = observedOf(this.current(watched));
       // A late line of the terminal before, such as its Stop, leaves the state at `stopped` and the wait as it is.
@@ -204,6 +209,8 @@ export class AgentEventFiles implements AgentEvents {
       this.untold.push(() => this.onEvent?.(watched.agent, event, observed));
       this.changed(watched);
     }
+    // Not before the events: the state from before the file could not be read is no state to tell.
+    if (wasBlind !== (watched.blindSince !== undefined)) this.changed(watched);
     if (watched.startedAt !== undefined && this.now() - watched.startedAt >= quietStartMs) {
       watched.startedAt = undefined;
       const { session, last } = this.current(watched);
@@ -217,7 +224,9 @@ export class AgentEventFiles implements AgentEvents {
   // ---- What the events add up to
 
   private current(watched: Watched): Tracked {
-    return watched.ended ? watched.base : watched.history.at(-1)?.after ?? watched.base;
+    const known = watched.ended ? watched.base : watched.history.at(-1)?.after ?? watched.base;
+    if (watched.blindSince === undefined || known.state === 'stopped') return known;
+    return tracked({ ...observedOf(known), state: 'unknown', since: watched.blindSince, detail: 'The file with the events of this agent cannot be read.' });
   }
 
   /** From here on nothing before counts. The session and the last message stay. */
@@ -230,7 +239,7 @@ export class AgentEventFiles implements AgentEvents {
   private add(watched: Watched, event: HookEvent): void {
     const { history } = watched;
     let index = history.length;
-    while (index > 0 && history[index - 1].event.at > event.at && history[index - 1].event.at - event.at <= lateMs) index--;
+    while (!asks(event) && index > 0 && history[index - 1].event.at > event.at && history[index - 1].event.at - event.at <= lateMs) index--;
     const events = [event, ...history.splice(index).map(later => later.event)];
     for (const next of events) history.push({ event: next, after: nextObserved(history.at(-1)?.after ?? watched.base, next) });
     while (history.length > historyLimit) watched.base = history.shift()!.after;
@@ -238,8 +247,9 @@ export class AgentEventFiles implements AgentEvents {
 
   private changed(watched: Watched): void {
     const observed = observedOf(this.current(watched));
-    const { state, detail } = watched.told;
-    if (observed.state === state && observed.detail === detail) return;
+    const { state, since, detail } = watched.told;
+    // Idle since another time: a turn was over before it was seen.
+    if (observed.state === state && observed.detail === detail && (state !== 'idle' || observed.since === since)) return;
     watched.told = observed;
     this.untold.push(() => this.onState?.(watched.agent, observed));
   }
@@ -258,9 +268,10 @@ export class AgentEventFiles implements AgentEvents {
 
   // ---- The files
 
-  private readNew({ agent, read }: Watched): HookEvent[] {
-    const file = this.file(agent);
+  private readNew(watched: Watched): HookEvent[] {
+    const { agent, read } = watched, file = this.file(agent);
     const events: HookEvent[] = [];
+    let blind = false;
     // Both at each look: a hook that had the file open when another one put it aside still writes to it.
     for (const path of [`${file}.old`, file]) {
       try {
@@ -271,11 +282,14 @@ export class AgentEventFiles implements AgentEvents {
         this.unreadable.delete(path);
       } catch (error) {
         const { code } = error as NodeJS.ErrnoException;
-        if (code === 'ENOENT' || this.unreadable.has(path)) continue;
+        if (code === 'ENOENT') continue;
+        blind = true;
+        if (this.unreadable.has(path)) continue;
         this.unreadable.add(path);
         this.options.log?.(`agent events: ${basename(path)} cannot be read: ${code ?? 'error'}`);
       }
     }
+    watched.blindSince = blind ? watched.blindSince ?? this.now() : undefined;
     return events;
   }
 

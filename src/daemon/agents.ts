@@ -162,6 +162,8 @@ export class DaemonAgents implements AgentsApi {
       const profile = await accounts.find(body.account);
       if (leader) checkLeader(profile.provider);
       if (bypass && !isTrusted(dataFolder, project)) throw new AgentsError(403, 'Trust this project before an agent in it gets the bypass mode.');
+      // Git runs programs that the repository names (filters) while it writes the files of a worktree.
+      if (body.worktree !== false && !isTrusted(dataFolder, project)) throw new AgentsError(403, 'Trust this project before an agent in it gets a worktree.');
       if (await accounts.look(project) !== 'folder') throw new AgentsError(409, `The folder of this project is not there: ${project}`);
       await this.writable();
       // From here to `adding` nothing waits, so two adds cannot take one name or the last place.
@@ -407,7 +409,7 @@ export class DaemonAgents implements AgentsApi {
 
     const session = await this.session(agent, profile), claude = isClaude(agent), cli = terminalProviders[profile.provider].name;
     const before = { sessionId: agent.sessionId, startedAt: agent.startedAt };
-    let opened: Awaited<ReturnType<DaemonAccounts['launch']>>['terminal'];
+    let opened: Awaited<ReturnType<DaemonAccounts['launch']>>['terminal'], without = false;
     if (!this.opening.size) this.early.clear();
     this.opening.add(id);
     try {
@@ -425,9 +427,17 @@ export class DaemonAgents implements AgentsApi {
         action: agent.bypass ? 'bypass' : 'open', cwd: agent.folder, trusted: true,
         extras: async capture => {
           const files = claude ? await launchFiles?.({ ...agent }, capture) : undefined;
+          let config: string | undefined;
+          try {
+            if (claude) config = tools?.configFor(id);
+          } catch (error) {
+            // No port could be taken for them. An agent without tools is better than none.
+            if (statusOf(error) !== 503) throw error;
+            without = true;
+          }
           return {
             name: [agent.name, cli, profile.name].join(' · '), settingsFile: files?.settingsFile, env: files?.env,
-            args: [...files?.args ?? [], ...(claude && tools ? ['--mcp-config', tools.configFor(id)] : [])],
+            args: [...files?.args ?? [], ...(config ? ['--mcp-config', config] : [])],
             session: { args: session.args, terminalId: id }
           };
         }
@@ -448,6 +458,7 @@ export class DaemonAgents implements AgentsApi {
     delete agent.endedAt;
     this.pids.set(id, opened.pid);
     this.notes.delete(id);
+    if (without) this.notes.set(id, 'It has no tools, so it cannot report on its tasks: they could not be started with the daemon. The log has the reason.');
     if (session.lost) this.notes.set(id, 'The earlier conversation was not found, so a new one began.');
     if (claude) {
       events.started(id);

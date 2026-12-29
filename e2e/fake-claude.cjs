@@ -2,7 +2,8 @@
 // measured with Claude Code 2.1.358: it runs the hooks of the file of `--settings` with the inputs of the recorded runs, takes a bracketed
 // paste and an Enter as a prompt, keeps a conversation that `--resume` goes on with, and has a permission dialog in which Enter means yes.
 // What it does with a prompt is in the prompt: ASK opens a dialog first, SLOW works for a second, LEAD gives a task to every other agent of the
-// project and closes them when they are done, FAIL ends the turn with an error, QUIET ends it without a report. Any other task is reported as done.
+// project and closes them when they are done, FAIL ends the turn with an error, QUIET ends it without a report, QUICK takes no time. Any other
+// task is reported as done.
 // Each key it gets goes to the file of FAKE_CLAUDE_LOG with what it was doing at that moment.
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
@@ -15,11 +16,11 @@ const tools = argument('--mcp-config') && JSON.parse(readFileSync(argument('--mc
 const session = argument('--resume') ?? argument('--session-id');
 const out = text => process.stdout.write(`${text}\r\n`);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-let state = 'starting', field = '', pasting = false, answer;
+let state = 'starting', field = '', pasting = false, answer, promptId;
 const log = entry => process.env.FAKE_CLAUDE_LOG && appendFileSync(process.env.FAKE_CLAUDE_LOG, `${JSON.stringify({ session, state, ...entry })}\n`);
 
 function hook(event, more = {}) {
-  const input = JSON.stringify({ session_id: session, transcript_path: '/home/user/file', cwd: process.cwd(), hook_event_name: event, ...more });
+  const input = JSON.stringify({ session_id: session, transcript_path: '/home/user/file', cwd: process.cwd(), prompt_id: promptId, hook_event_name: event, ...more });
   const matches = matcher => !matcher || new RegExp(`^(?:${matcher})$`).test(more.notification_type ?? '');
   return Promise.all((settings.hooks?.[event] ?? []).filter(group => matches(group.matcher)).flatMap(group => group.hooks).map(({ command, shell, async: background }) => new Promise(resolve => {
     const child = shell === 'powershell' ? spawn('powershell.exe', ['-NoProfile', '-Command', command]) : spawn(command, { shell: process.platform === 'win32' ? 'bash' : '/bin/sh' });
@@ -59,6 +60,7 @@ async function lead() {
 
 async function turn(prompt) {
   state = 'working';
+  promptId = randomUUID();
   // The file of the conversation, by which a start knows that it can be resumed.
   const conversation = join(process.env.CLAUDE_CONFIG_DIR, 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'));
   mkdirSync(conversation, { recursive: true });
@@ -68,7 +70,7 @@ async function turn(prompt) {
   out(`> ${prompt.split('\n')[0]}`);
   // A model needs its time before it asks or ends. Without it the hooks of the prompt and of what follows start in the same moment, and on a
   // busy computer in either order.
-  await sleep(300);
+  if (!/\bQUICK\b/.test(prompt)) await sleep(300);
   if (/\bASK\b/.test(prompt)) {
     state = 'dialog';
     out('Allow "npm install"? 1 or Enter: yes, Escape: no');
