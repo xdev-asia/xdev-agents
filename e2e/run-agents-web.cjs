@@ -69,6 +69,7 @@ async function main() {
     await send('Page.navigate', { url: daemon.url });
     await shows(/Allow "npm install stripe"/);
     assert.equal(await run('document.title'), '(1) xDev Agents');
+    assert.deepEqual(await run(`(() => { const said = document.querySelector('main [role="status"]'); return [said.textContent, said.offsetHeight <= 1]; })()`), ['1 agent needs you', true], 'said to a screen reader, and not drawn');
     for (const theme of ['Dark', 'Light']) {
       await run(`document.querySelector('[aria-label="${theme}"], [title="${theme}"]').click()`);
       for (const size of [wide, phone]) {

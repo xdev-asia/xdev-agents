@@ -143,7 +143,7 @@ function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 
         actions={<ThemeSwitch variant="icons" value={theme} onChange={setTheme} />}
       >
         <Boundary key={page} what={`${page} page`}>
-        <p className="sr-only" role="status">{waits}</p>
+        <p className="x-sr-only" role="status">{waits}</p>
         {page === 'agents' ? (
           <AgentsPage place={place} onPlace={setPlace} subscribe={subscribe} onOpenPage={choose} />
         ) : page === 'terminals' ? (
