@@ -1,10 +1,11 @@
 // The Agents page of the built page (dist/web) in a real browser, against the stand-in of test/agents-stand-in.cjs under the daemon's CSP:
 // every view at 360 and 1280 px in both themes without an error in the console or a page that is wider than the window, the same with the
 // longest names and texts, a run with the keyboard only, and what only a browser does with a terminal: a link of a program, the text for a
-// screen reader, and a stream that the CSP refuses. The browser is that of browser.cjs.
+// screen reader, and a terminal host that is away. The browser is that of browser.cjs.
 //   node e2e/run-agents-web.cjs [--shots <folder>]
 const assert = require('node:assert/strict');
 const { mkdtempSync, rmSync } = require('node:fs');
+const { createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { openBrowser, shotsFolder, until } = require('./browser.cjs');
@@ -146,20 +147,21 @@ async function main() {
       await send('Accessibility.disable');
       await click('All agents');
 
-      // The page was loaded before the daemon had a terminal host: its CSP does not name the port of the streams.
-      daemon.streamsOn(1);
+      // Nothing listens on the port of the streams.
+      const gone = createServer();
+      await new Promise(done => gone.listen(0, '127.0.0.1', done));
+      daemon.streamsOn(gone.address().port);
+      await new Promise(done => gone.close(done));
       const before = problems.length;
       await click('Open web');
       await shows(/This terminal is not connected/);
-      await shows(/loaded before the terminals were ready/);
+      await shows(/could not be reached/);
       await fits('a terminal that is not connected');
-      await shot('terminal-refused');
+      await shot('terminal-gone');
       await until(() => problems.length > before, 'the word of the browser about it');
-      for (const problem of problems.splice(before)) assert.match(problem, /Content Security Policy|connect-src/);
+      for (const problem of problems.splice(before)) assert.match(problem, /ERR_CONNECTION_REFUSED/);
       daemon.streamsOn(undefined);
-      await click('Load the page again');
-      await until(() => run(`window.opened === undefined && [...document.querySelectorAll('button')].some(item => item.getAttribute('aria-label') === 'Open web')`), 'the page again, signed in');
-      await click('Open web');
+      await click('Reconnect');
       await until(async () => /the.documentation/.test(await rows()), 'the terminal again');
       await click('All agents');
     }

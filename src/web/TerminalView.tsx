@@ -45,8 +45,6 @@ export function TerminalView({ terminal, onSize }: { terminal: PublicTerminalInf
   const [detail, setDetail] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState('');
-  // The page may not reach the port of the terminals, because it was loaded before the daemon had one: only a new page may.
-  const [outdated, setOutdated] = useState(false);
   const [reader, setReader] = useState(readsAloud);
   const [link, setLink] = useState<string>();
   const tools = useRef<{ term: Terminal; search: SearchAddon } | undefined>(undefined);
@@ -56,7 +54,6 @@ export function TerminalView({ terminal, onSize }: { terminal: PublicTerminalInf
     if (!element) return;
     setConnection('connecting');
     setDetail('');
-    setOutdated(false);
     const term = new Terminal({
       cursorBlink: true, scrollback: 5_000, allowProposedApi: false,
       cols: terminal.cols, rows: terminal.rows,
@@ -160,11 +157,6 @@ export function TerminalView({ terminal, onSize }: { terminal: PublicTerminalInf
       setDetail(current => current || reason);
       try { socket?.close(); } catch { /* already closed */ }
     };
-    // What the CSP of the page does not allow gives no reason and no `close`, only this event and an `error`.
-    const onRefused = (event: SecurityPolicyViolationEvent) => {
-      if (event.effectiveDirective === 'connect-src' && event.blockedURI.startsWith('ws:')) setOutdated(true);
-    };
-    document.addEventListener('securitypolicyviolation', onRefused);
 
     void (async () => {
       let ticket: TicketAnswer;
@@ -195,7 +187,6 @@ export function TerminalView({ terminal, onSize }: { terminal: PublicTerminalInf
       clearTimeout(timer);
       clearTimeout(settle);
       clearTimeout(opening);
-      document.removeEventListener('securitypolicyviolation', onRefused);
       refit.disconnect();
       unTheme();
       term.element?.removeEventListener('paste', onPaste, true);
@@ -236,11 +227,9 @@ export function TerminalView({ terminal, onSize }: { terminal: PublicTerminalInf
       {connection === 'closed' ? (
         <Banner
           tone="warn" title="This terminal is not connected"
-          action={outdated
-            ? <Button variant="secondary" onClick={() => location.reload()}>Load the page again</Button>
-            : <Button variant="secondary" onClick={() => setAttempt(value => value + 1)}>Reconnect</Button>}
+          action={<Button variant="secondary" onClick={() => setAttempt(value => value + 1)}>Reconnect</Button>}
         >
-          {outdated ? 'This page was loaded before the terminals were ready, so it may not connect to them. A page that is loaded again may.' : detail}
+          {detail}
         </Banner>
       ) : null}
       {connection === 'exited' ? <Banner tone="info" title="This terminal has ended">{detail} Close it when you are done reading.</Banner> : null}

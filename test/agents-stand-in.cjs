@@ -212,7 +212,7 @@ async function startStandIn(data = sample()) {
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   port = server.address().port;
   return {
-    /** The port in the tickets of the terminals, when it is not this one: the CSP of the page does not allow it. */
+    /** The port in the tickets of the terminals, when it is not this one. */
     streamsOn: other => { streamPort = other; },
     /** What the daemon tells of a turn of `agent` on `task` that ended with an error (`StopFailure`), or with a report that it is blocked. */
     failTurn(agent, task, text) {

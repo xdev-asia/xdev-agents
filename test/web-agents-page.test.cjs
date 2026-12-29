@@ -496,7 +496,7 @@ describe('the Agents page', () => {
   test('a terminal that cannot be reached says so with a way on, also when the socket only fails or never answers', async () => {
     await open();
     await until(() => row('backend'), 'the list');
-    // What Chrome does with an address the CSP does not allow: an error, and no close.
+    // An error and no close, as a browser may do it.
     let back = streams(() => { const socket = { readyState: 3, close() {} }; setTimeout(() => socket.onerror?.({})); return socket; });
     page.click(named('Open backend'));
     await until(() => /This terminal is not connected/.test(page.text()), 'the failed one');
