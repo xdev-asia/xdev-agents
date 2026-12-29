@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, mkdir, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, delimiter, extname, isAbsolute, join } from 'node:path';
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const terminalProviders: Record<'claude' | 'codex' | 'gemini', { name: string; bin: string; setup: string; usage: string; note?: string }> = {
   claude: { name: 'Claude Code', bin: 'claude', setup: 'https://code.claude.com/docs/en/setup', usage: '/usage' },
@@ -23,8 +23,9 @@ const bypassArguments: Record<TerminalProvider, readonly string[]> = {
   gemini: ['--approval-mode=yolo']
 };
 
-export function terminalArguments(provider: TerminalProvider, launch: 'open' | 'signIn' | 'bypass'): string[] {
-  const args = provider === 'codex' ? ['-c', 'cli_auth_credentials_store=file'] : [];
+/** `linked`: the CLI finds the sign-in of a linked folder where it put it itself, which may be the keyring of the computer. */
+export function terminalArguments(provider: TerminalProvider, launch: 'open' | 'signIn' | 'bypass', linked = false): string[] {
+  const args = provider === 'codex' && !linked ? ['-c', 'cli_auth_credentials_store=file'] : [];
   if (launch === 'bypass') args.push(...bypassArguments[provider]);
   if (launch === 'signIn' && provider === 'codex') args.push('login');
   if (launch === 'signIn' && provider === 'claude') args.push('auth', 'login', '--claudeai');
@@ -37,8 +38,10 @@ export interface TerminalProfile {
   name: string;
   /** The account's own folder, `<data>/accounts/<provider>/<uuid>`: what the app keeps of it. */
   folder: string;
-  /** The folder the CLI keeps its sign-in, its settings and its history in. */
+  /** The folder the CLI keeps its sign-in, its settings and its history in: `home` in the account's own, or the linked one. */
   configDir: string;
+  /** `configDir` is a folder of the person, such as `~/.claude`. The app only knows its path, and writes and deletes nothing in it. */
+  linked?: true;
   createdAt?: number;
   lastUsedAt?: number;
 }
@@ -63,7 +66,8 @@ function checkedName(name: string): string {
   return trimmed;
 }
 
-type Manifest = Pick<TerminalProfile, 'name' | 'createdAt' | 'lastUsedAt'>;
+/** `path`: the linked folder. */
+type Manifest = Pick<TerminalProfile, 'name' | 'createdAt' | 'lastUsedAt'> & { path?: string };
 
 /** The manifest of an account, or undefined when it is not one. A time that is no time is left out. */
 function readManifest(text: string): Manifest | undefined {
@@ -74,12 +78,50 @@ function readManifest(text: string): Manifest | undefined {
     const time = value[key];
     if (typeof time === 'number' && Number.isSafeInteger(time) && time > 0) manifest[key] = time;
   }
+  if ('path' in value) {
+    // Without its path a linked account would open with an empty sign-in of its own.
+    if (typeof value.path !== 'string' || !isAbsolute(value.path)) return undefined;
+    manifest.path = value.path;
+  }
   return manifest;
+}
+
+function profileOf(provider: TerminalProvider, folder: string, { path, ...manifest }: Manifest): TerminalProfile {
+  return { ...manifest, provider, folder, ...(path === undefined ? { configDir: join(folder, homeName) } : { configDir: path, linked: true }) };
+}
+
+/** A sign-in folder that cannot be linked, with the reason for the person. */
+export class LinkError extends Error {
+  constructor(message: string, readonly taken = false) { super(message); }
+}
+
+/** The folder a CLI uses when its variable is not set. */
+const standardFolder = (provider: TerminalProvider): string => join(homedir(), `.${provider}`);
+
+/** Compared as written, and without case on Windows. */
+function samePath(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/** Where a folder really is, or undefined when there is none. */
+async function realFolder(path: string): Promise<string | undefined> {
+  try {
+    return (await stat(path)).isDirectory() ? await realpath(path) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isWithin(path: string, folder: string): boolean {
+  const way = relative(folder, path);
+  return way !== '..' && !way.startsWith(`..${sep}`) && !isAbsolute(way);
 }
 
 /** The accounts of the data folder. */
 export class TerminalProfiles {
   private readonly root: string;
+  /** The last link that was asked for: they go one after the other, so that two cannot take one folder. */
+  private linking: Promise<unknown> = Promise.resolve();
 
   constructor(dataFolder: string) {
     this.root = join(dataFolder, 'accounts');
@@ -102,7 +144,7 @@ export class TerminalProfiles {
         const folder = join(root, entry.name);
         try {
           const manifest = readManifest(await readFile(join(folder, manifestName), 'utf8'));
-          return manifest && { ...manifest, provider, folder, configDir: join(folder, homeName) };
+          return manifest && profileOf(provider, folder, manifest);
         } catch (error) {
           if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
           throw error;
@@ -118,7 +160,36 @@ export class TerminalProfiles {
     // The mode is for each folder that is made here.
     await mkdir(configDir, { recursive: true, mode: 0o700 });
     await writeFile(join(folder, manifestName), JSON.stringify(manifest), { mode: 0o600, flag: 'wx' });
-    return { ...manifest, provider, folder, configDir };
+    return profileOf(provider, folder, manifest);
+  }
+
+  /** An account that uses the sign-in in a folder that exists. Only its path is kept, in the manifest of the account. */
+  link(provider: TerminalProvider, name: string, path: string): Promise<TerminalProfile> {
+    const linked = this.linking.then(() => this.linkFolder(provider, name, path));
+    this.linking = linked.catch(() => undefined);
+    return linked;
+  }
+
+  private async linkFolder(provider: TerminalProvider, name: string, path: string): Promise<TerminalProfile> {
+    const label = checkedName(name);
+    if (!isAbsolute(path)) throw new LinkError('The path of a sign-in folder must be absolute.');
+    const given = resolve(path), real = await realFolder(given);
+    if (!real) throw new LinkError(`${given} is not a folder that exists.`);
+    if (provider === 'gemini' && basename(given) !== '.gemini') throw new LinkError('Gemini CLI keeps its sign-in in a folder named .gemini: choose that one.');
+    await mkdir(this.root, { recursive: true, mode: 0o700 });
+    const accounts = await realpath(this.root);
+    if (isWithin(real, accounts) || isWithin(accounts, real)) throw new LinkError(`${given} belongs to the accounts of this app: choose the folder of a CLI.`);
+    for (const other of await this.list(provider)) {
+      if (!other.linked || !(samePath(other.configDir, given) || samePath(await realFolder(other.configDir) ?? '', real))) continue;
+      throw new LinkError(`${given} is linked already, by the account ${other.name}.`, true);
+    }
+    // The CLI's own folder is kept under its usual path, by which `terminalProfileEnv` knows it, also when the person gave another way to it.
+    const standard = standardFolder(provider);
+    const manifest: Manifest = { name: label, createdAt: Date.now(), path: samePath(await realFolder(standard) ?? '', real) ? standard : given };
+    const folder = join(this.root, provider, randomUUID());
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    await writeFile(join(folder, manifestName), JSON.stringify(manifest), { mode: 0o600, flag: 'wx' });
+    return profileOf(provider, folder, manifest);
   }
 
   async rename(profile: TerminalProfile, name: string): Promise<void> {
@@ -139,10 +210,10 @@ export class TerminalProfiles {
   }
 
   private async update(profile: TerminalProfile, change: (current: Manifest) => Manifest): Promise<void> {
-    const { name, createdAt, lastUsedAt, folder } = await this.current(profile);
+    const { name, createdAt, lastUsedAt, folder, configDir, linked } = await this.current(profile);
     const temporary = join(folder, `${randomUUID()}.tmp`);
     try {
-      await writeFile(temporary, JSON.stringify(change({ name, createdAt, lastUsedAt })), { mode: 0o600, flag: 'wx' });
+      await writeFile(temporary, JSON.stringify(change({ name, createdAt, lastUsedAt, ...(linked && { path: configDir }) })), { mode: 0o600, flag: 'wx' });
       await rename(temporary, join(folder, manifestName));
     } catch (error) {
       await unlink(temporary).catch(() => undefined);
@@ -150,7 +221,7 @@ export class TerminalProfiles {
     }
   }
 
-  /** Deletes the account's own folder, with the sign-in and the history in it. */
+  /** Deletes the account's own folder, with the sign-in and the history in it. A linked folder is not in there and stays. */
   async remove(profile: TerminalProfile): Promise<void> {
     const { provider, folder } = await this.current(profile);
     const target = await realpath(folder);
@@ -187,9 +258,15 @@ export async function findTerminalExecutable(provider: TerminalProvider, preferr
   return undefined;
 }
 
-export function terminalProfileEnv({ provider, configDir }: Pick<TerminalProfile, 'provider' | 'configDir'>): Record<string, string | null> {
+/**
+ * The variables of a terminal of an account; `null` takes one away. For a linked folder that is the CLI's own (`~/.claude`) the variable of
+ * the folder is taken away instead of set to it, because that is not the same for Claude Code: with the variable set it looks for
+ * `.claude.json` in the folder instead of beside it, and on macOS for another entry of the keychain, so the person would not be signed in.
+ */
+export function terminalProfileEnv({ provider, configDir, linked }: Pick<TerminalProfile, 'provider' | 'configDir' | 'linked'>): Record<string, string | null> {
+  const standard = linked && samePath(configDir, standardFolder(provider));
   if (provider === 'codex') return {
-    CODEX_HOME: configDir,
+    CODEX_HOME: standard ? null : configDir,
     CODEX_API_KEY: null,
     CODEX_ACCESS_TOKEN: null,
     OPENAI_API_KEY: null,
@@ -197,8 +274,9 @@ export function terminalProfileEnv({ provider, configDir }: Pick<TerminalProfile
     OPENAI_BASE_URL: null
   };
   if (provider === 'gemini') return {
-    GEMINI_CLI_HOME: configDir,
-    GEMINI_FORCE_FILE_STORAGE: 'true',
+    // It names the folder above `.gemini`. Files in place of the keychain keep the accounts apart; a linked one stays where it is.
+    GEMINI_CLI_HOME: standard ? null : linked ? dirname(configDir) : configDir,
+    ...(linked ? {} : { GEMINI_FORCE_FILE_STORAGE: 'true' }),
     GEMINI_API_KEY: null,
     GOOGLE_API_KEY: null,
     GOOGLE_APPLICATION_CREDENTIALS: null,
@@ -206,7 +284,7 @@ export function terminalProfileEnv({ provider, configDir }: Pick<TerminalProfile
     GOOGLE_GENAI_USE_GCA: null
   };
   return {
-    CLAUDE_CONFIG_DIR: configDir,
+    CLAUDE_CONFIG_DIR: standard ? null : configDir,
     ANTHROPIC_API_KEY: null,
     ANTHROPIC_AUTH_TOKEN: null,
     ANTHROPIC_BASE_URL: null,

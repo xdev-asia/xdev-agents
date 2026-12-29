@@ -13,7 +13,7 @@ import { canCaptureClaudeQuota, clearClaudeQuota, readClaudeQuota, type AccountU
 import { holdSlot, quotaCaptureLimit, quotaSettingsFile, reserveCapture } from '../quota-slots';
 import { terminalLaunch, type LaunchAction } from '../terminal-launch';
 import {
-  findTerminalExecutable, terminalProfileId, terminalProviderIds, terminalProviders, TerminalProfiles, validTerminalProfileName,
+  findTerminalExecutable, LinkError, terminalProfileId, terminalProviderIds, terminalProviders, TerminalProfiles, validTerminalProfileName,
   type TerminalProfile, type TerminalProvider
 } from '../terminal-profiles';
 import { executableKey, quotaTerminalsKey, type DaemonSettings } from './settings';
@@ -52,6 +52,8 @@ export interface PublicAccount {
   name: string;
   createdAt?: number;
   lastUsedAt?: number;
+  /** It uses a sign-in folder of the person, which stays when the account is removed. */
+  linked?: true;
   /** A Claude account's quota from its snapshot file; `windows` is empty when there is none. */
   quota?: AccountUsage;
 }
@@ -87,10 +89,24 @@ export class DaemonAccounts {
   }
 
   async add(body: Record<string, unknown>): Promise<PublicAccount> {
-    const { provider, name } = body;
-    if (typeof provider !== 'string' || !(terminalProviderIds as string[]).includes(provider)) throw new AccountsError(400, `provider must be one of ${terminalProviderIds.join(', ')}.`);
-    const label = this.name(name);
-    return this.view(await this.profiles.add(provider as TerminalProvider, label));
+    const provider = this.provider(body.provider), label = this.name(body.name);
+    return this.view(await this.profiles.add(provider, label));
+  }
+
+  /** `{provider, name, path}`: an account that uses the sign-in in a folder of this computer, such as `~/.claude`. */
+  async link(body: Record<string, unknown>): Promise<PublicAccount> {
+    const provider = this.provider(body.provider), label = this.name(body.name), { path } = body;
+    if (typeof path !== 'string' || !path || path.length > 4096) throw new AccountsError(400, 'path must be the path of a folder.');
+    const full = /^~[\\/]/.test(path) ? join(homedir(), path.slice(2)) : path;
+    if (!isAbsolute(full)) throw new AccountsError(400, 'path must be absolute, or begin with ~/.');
+    const answer = await this.look(full);
+    if (answer === 'late') throw new AccountsError(400, 'The folder did not answer.');
+    if (answer === 'not') throw new AccountsError(400, 'path is not a folder that exists.');
+    try {
+      return await this.view(await this.profiles.link(provider, label, full));
+    } catch (error) {
+      throw error instanceof LinkError ? new AccountsError(error.taken ? 409 : 400, error.message) : error;
+    }
   }
 
   async rename(body: Record<string, unknown>): Promise<PublicAccount> {
@@ -100,7 +116,7 @@ export class DaemonAccounts {
     return this.view({ ...profile, name: label });
   }
 
-  /** Closes the account's terminals (reason `host`), then deletes its folder: sign-in data and CLI history included. */
+  /** Closes the account's terminals (reason `host`), then deletes its folder: sign-in data and CLI history included, unless they are in a linked one. */
   async remove(body: Record<string, unknown>): Promise<{ removed: true }> {
     const profile = await this.find(body.account);
     await this.options.terminals?.closeWhere({ [variables.account]: terminalProfileId(profile) });
@@ -130,6 +146,11 @@ export class DaemonAccounts {
         : `${name} was not found on this computer. Install it (${setup}) or set ${setting} on the Settings page.`);
     }
 
+    // Claude Code would make the folder again and ask for a sign-in, as if the account had never had one.
+    if (profile.linked && await this.look(profile.configDir) !== 'folder') {
+      throw new AccountsError(409, `The sign-in folder of this account, ${profile.configDir}, is not there or does not answer. Put it back, or remove the account.`);
+    }
+
     const signIn = launchAction === 'signIn';
     if (provider === 'claude' && signIn) await clearClaudeQuota(profile.folder);
     const limit = quotaCaptureLimit(settings.get(quotaTerminalsKey));
@@ -153,6 +174,11 @@ export class DaemonAccounts {
     return { terminal: opened, capture: Boolean(slot) };
   }
 
+  private provider(value: unknown): TerminalProvider {
+    if (typeof value !== 'string' || !(terminalProviderIds as string[]).includes(value)) throw new AccountsError(400, `provider must be one of ${terminalProviderIds.join(', ')}.`);
+    return value as TerminalProvider;
+  }
+
   private name(value: unknown): string {
     if (typeof value !== 'string' || !validTerminalProfileName(value.trim())) throw new AccountsError(400, 'name must be 1 to 80 characters on one line.');
     return value.trim();
@@ -166,16 +192,21 @@ export class DaemonAccounts {
     if (value === undefined && action === 'signIn') return homedir();
     if (typeof value !== 'string' || !value || value.length > 4096 || !isAbsolute(value)) throw new AccountsError(400, 'cwd must be the absolute path of a folder.');
     const cwd = resolve(value);
-    // A network path that does not answer must not hold the request.
-    let timer: NodeJS.Timeout | undefined;
-    const answer = await Promise.race([
-      (this.options.stat ?? stat)(cwd).then(info => (info.isDirectory() ? 'folder' : 'not'), () => 'not'),
-      new Promise<'late'>(done => { timer = setTimeout(() => done('late'), this.options.statMs ?? 2_000); }),
-    ]);
-    clearTimeout(timer);
+    const answer = await this.look(cwd);
     if (answer === 'late') throw new AccountsError(400, 'The folder did not answer.');
     if (answer === 'not') throw new AccountsError(400, 'cwd is not a folder that exists.');
     return cwd;
+  }
+
+  /** Whether a path is a folder; `late` for a network path that does not answer, which must not hold the request. */
+  async look(path: string): Promise<'folder' | 'not' | 'late'> {
+    let timer: NodeJS.Timeout | undefined;
+    const answer = await Promise.race([
+      (this.options.stat ?? stat)(path).then(info => (info.isDirectory() ? 'folder' as const : 'not' as const), () => 'not' as const),
+      new Promise<'late'>(done => { timer = setTimeout(() => done('late'), this.options.statMs ?? 2_000); }),
+    ]);
+    clearTimeout(timer);
+    return answer;
   }
 
   private async find(account: unknown): Promise<TerminalProfile> {
