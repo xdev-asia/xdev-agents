@@ -9,7 +9,7 @@ export class AgentsError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-export const limits = { agents: 100, tasksPerProject: 1_000, openLeaderTasks: 20, name: 80, title: 200, text: 8_000, lastMessage: 8_000, promptStart: 200 } as const;
+export const limits = { agents: 100, tasksPerProject: 1_000, openLeaderTasks: 20, name: 80, title: 200, text: 8_000, lastMessage: 8_000, promptStart: 200, changedFiles: 1_000, changesText: 200_000 } as const;
 
 // ---- Agents
 
@@ -68,6 +68,8 @@ export interface PublicAgent extends Omit<Agent, 'sessionId'> {
   hold?: Hold;
   /** The tools moved to another port since this agent was started, or could not be started then: it reaches them again after a stop and a start. */
   toolsLost?: true;
+  /** Its account is known not to be signed in, so it waits for a sign-in in its terminal. Absent when it is signed in and when that is not known. */
+  signedOut?: true;
 }
 
 export type AgentsEvent = { type: 'agent.changed'; agent: PublicAgent } | { type: 'agent.removed'; agent: string };
@@ -75,8 +77,9 @@ export type AgentsEvent = { type: 'agent.changed'; agent: PublicAgent } | { type
 /** agents.ts. The bodies are those of the API: anything can be in them. */
 export interface AgentsApi {
   list(): Promise<{ agents: PublicAgent[] }>;
-  /** `{name, account, project, worktree?: boolean, leader?: boolean, bypass?: boolean}`; `worktree` is true unless it says false. It is not started. */
-  add(body: Record<string, unknown>): Promise<{ agent: PublicAgent }>;
+  /** `{name, account, project, worktree?: boolean, leader?: boolean, bypass?: boolean}`; `worktree` is true unless it says false. It is not started.
+   * `note`: one sentence for the person, such as why the files of `.worktreeinclude` were not copied. */
+  add(body: Record<string, unknown>): Promise<{ agent: PublicAgent; note?: string }>;
   /** `{agent}` */
   start(body: Record<string, unknown>): Promise<{ agent: PublicAgent }>;
   stop(body: Record<string, unknown>): Promise<{ agent: PublicAgent }>;
@@ -151,9 +154,57 @@ export interface AgentEvents {
 /** worktrees.ts */
 export interface Worktrees {
   /** A worktree of the repository `project` is in, with `folder` in it that matches the project's; undefined when it is in none. */
-  create(input: { agent: string; name: string; project: string }): Promise<{ worktree: AgentWorktree; folder: string } | undefined>;
+  create(input: { agent: string; name: string; project: string }): Promise<{ worktree: AgentWorktree; folder: string; note?: string } | undefined>;
   /** Removes it with its branch, when it has no change and no commit of its own; otherwise all of it stays and `kept` is true. */
   remove(worktree: AgentWorktree): Promise<{ kept: boolean }>;
+}
+
+// ---- Changes
+
+/** A file that is not as it was where the branch of the agent left the branch of the project. Its paths begin at the top of the repository. */
+export interface ChangedFile {
+  path: string;
+  kind: 'added' | 'changed' | 'deleted' | 'renamed';
+  /** The path before it was renamed. */
+  from?: string;
+  /** Lines; absent for a binary file. */
+  added?: number;
+  removed?: number;
+  binary?: true;
+}
+
+/** Why there is no merge now, with the sentence for the person. `commit`: the agent can be asked to commit. */
+export interface NoMerge { why: 'works' | 'commit' | 'nothing' | 'project'; text: string }
+
+export interface AgentChanges {
+  /** The branch in the worktree, or undefined when it is on none. */
+  branch?: string;
+  /** The branch in the project's folder, which a merge goes into. */
+  into?: string;
+  /** The last commit of the agent: a merge names it, so what is merged is what was looked at. */
+  tip: string;
+  /** At most `limits.changedFiles`; `files` of `total` counts all. */
+  files: ChangedFile[];
+  total: { files: number; added: number; removed: number };
+  /** There is work that is not committed. */
+  uncommitted?: true;
+  /** Absent when it can be merged now. */
+  noMerge?: NoMerge;
+}
+
+/** The text of the changes of one file, as `git diff` writes it from its first `@@` on. Text of the agent: shown as text only. */
+export interface FileChanges { path: string; text: string; /** Cut at `limits.changesText`. */ cut?: true; binary?: true }
+
+export type MergeAnswer = { merged: { commit: string; into: string } } | { conflict: { files: string[]; branch: string; into: string } };
+
+/** agent-changes.ts: only for an agent with a worktree. */
+export interface ChangesApi {
+  /** `{agent}`. Changes nothing in the worktree, its index or the project. */
+  changes(body: Record<string, unknown>): Promise<{ changes: AgentChanges }>;
+  /** `{agent, path, from?}` of a `ChangedFile`. */
+  file(body: Record<string, unknown>): Promise<{ file: FileChanges }>;
+  /** `{agent, tip}`: `git merge --no-ff` in the project's folder. With a conflict the folder is as it was before. */
+  merge(body: Record<string, unknown>): Promise<MergeAnswer>;
 }
 
 // ---- Tasks

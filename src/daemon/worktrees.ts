@@ -3,12 +3,11 @@
  * commands, so none of them may ask, open an editor or run a hook; and nothing here may lose work of a person, so `remove` keeps
  * everything unless git shows that there is nothing to lose.
  */
-import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { gitProgram } from '../git-program';
 import { AgentsError, type AgentWorktree, type Worktrees } from './agent-types';
+import { git, GitFailure, refusal as refused, type RunGit } from './git';
 
 export const worktreesFolder = 'worktrees';
 const branchPrefix = 'xdev/agent/';
@@ -28,41 +27,6 @@ const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** `git worktree remove` came with 2.17. */
 const oldest = [2, 17] as const;
 const otherWay = 'or let the agent work in the folder of the project';
-
-/** What leads git to another repository than the folder does (`git rev-parse --local-env-vars`): a daemon started from a hook has some of them. */
-const repositoryVariables = new Set([
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_OBJECT_DIRECTORY', 'GIT_DIR', 'GIT_WORK_TREE',
-  'GIT_IMPLICIT_WORK_TREE', 'GIT_GRAFT_FILE', 'GIT_INDEX_FILE', 'GIT_NO_REPLACE_OBJECTS', 'GIT_REPLACE_REF_BASE', 'GIT_PREFIX', 'GIT_SHALLOW_FILE',
-  'GIT_COMMON_DIR', 'GIT_NAMESPACE'
-]);
-
-function environment(): NodeJS.ProcessEnv {
-  return {
-    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !repositoryVariables.has(name.toUpperCase()))),
-    // Files that are fetched at a checkout (a partial clone, LFS) can need a password: that fails then, instead of waiting for one.
-    GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'force', GCM_INTERACTIVE: 'never',
-    GIT_EDITOR: ':', GIT_OPTIONAL_LOCKS: '0'
-  };
-}
-
-class GitFailure extends Error {
-  constructor(readonly kind: 'missing' | 'late' | 'failed', message: string) { super(message); }
-}
-
-/** The first line of git's own words that says what went wrong, without a password that a URL in it may hold. */
-function reason(stderr: string): string {
-  const lines = stderr.split(/[\r\n]+/).map(line => line.replace(/\p{Cc}/gu, ' ').trim()).filter(Boolean);
-  const line = lines.find(text => /^(fatal|error):/.test(text)) ?? lines.at(-1) ?? 'git gave no reason.';
-  return line.replace(/:\/\/[^/\s@]*@/g, '://').slice(0, 300);
-}
-
-/** A refusal for the person, from a git command that failed. */
-function refusal(error: unknown, what: string): unknown {
-  if (!(error instanceof GitFailure)) return error;
-  if (error.kind === 'missing') return new AgentsError(409, `git was not found on this computer. Install it, ${otherWay}.`);
-  if (error.kind === 'late') return new AgentsError(504, `${what}: git did not answer in time.`);
-  return new AgentsError(409, `${what}: ${error.message}`);
-}
 
 /**
  * The branch for the name of an agent: small letters, without the marks of Latin letters (`Giỏ hàng` is `gio-hang`), since names that
@@ -93,11 +57,16 @@ function looksLikeRepository(folder: string): boolean {
   }
 }
 
+/** A refusal for the person, from a git command that failed. */
+const refusal = (error: unknown, what: string): unknown => refused(error, what, otherWay);
+
 export class GitWorktrees implements Worktrees {
   private readonly root: string;
+  private readonly run: RunGit;
 
   constructor(private readonly options: GitWorktreesOptions) {
     this.root = resolve(options.dataFolder, worktreesFolder);
+    this.run = git({ dataFolder: options.dataFolder, program: options.git, ms: options.lookMs });
   }
 
   async create({ agent, name, project }: { agent: string; name: string; project: string }): Promise<{ worktree: AgentWorktree; folder: string } | undefined> {
@@ -251,24 +220,7 @@ export class GitWorktrees implements Worktrees {
 
   private get filesMs(): number { return this.options.filesMs ?? 300_000; }
 
-  /** The output of a git command in `folder`, without the new line at its end; throws a `GitFailure`. */
-  private git(folder: string, args: readonly string[], ms = this.options.lookMs ?? 30_000, input = ''): Promise<string> {
-    return new Promise((done, fail) => {
-      let program: string;
-      try { program = (this.options.git ?? gitProgram)(); } catch (error) { fail(new GitFailure('missing', String(error))); return; }
-      // Hooks are looked for in a folder that is not there: one that hangs, asks or fails (post-checkout, reference-transaction) would do so
-      // with nobody to see it. A file system monitor is a program of the repository as well.
-      const settings = [`core.hooksPath=${join(this.root, '.no-hooks')}`, 'core.fsmonitor=false', 'status.showUntrackedFiles=normal'];
-      const child = execFile(program, ['-C', folder, ...settings.flatMap(setting => ['-c', setting]), ...args], {
-        env: environment(), timeout: ms, maxBuffer: 256 * 1024 * 1024, windowsHide: true, encoding: 'utf8'
-      }, (error, stdout, stderr) => {
-        if (!error) done(stdout.replace(/\r?\n$/, ''));
-        // There is no `cwd` here, so what was not found is git.
-        else if (error.code === 'ENOENT' as unknown) fail(new GitFailure('missing', error.message));
-        else fail(new GitFailure(error.killed ? 'late' : 'failed', reason(stderr)));
-      });
-      // A git that ended before it read this says so with its code.
-      child.stdin?.on('error', () => undefined).end(input);
-    });
+  private git(folder: string, args: readonly string[], ms?: number, input = ''): Promise<string> {
+    return this.run(folder, args, { ms, input });
   }
 }

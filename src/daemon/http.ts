@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join } from 'node:path';
 import { appName, commandName } from '../names';
 import { AccountsError, type DaemonAccounts } from './accounts';
-import { AgentsError, type AgentsApi, type MessageSender, type TasksApi } from './agent-types';
+import { AgentsError, type AgentsApi, type ChangesApi, type MessageSender, type TasksApi } from './agent-types';
 import type { DaemonAgents } from './agents';
 import { Challenges, FailureLimit, isToken, OneTimeCodes, proof, redact, sameProof, type Sessions } from './auth';
 import { ProjectsError, type DaemonProjects } from './projects';
@@ -46,6 +46,8 @@ export interface DaemonContext {
   /** The agents and their tasks; without them their routes answer 503. */
   agents?: AgentsApi & Partial<Pick<DaemonAgents, 'whileAccountGoes' | 'accountChanged'>>;
   tasks?: TasksApi;
+  /** What the agents changed in their worktrees, and the merge. */
+  changes?: ChangesApi;
   sender?: Pick<MessageSender, 'sendNow'>;
   /** Called by `/local/stop`. */
   stop(): void;
@@ -377,6 +379,11 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
         }));
       },
     },
+    ...([['/api/agents/changes', 'changes'], ['/api/agents/changes/file', 'file'], ['/api/agents/merge', 'merge']] as const).map(([path, name]): Route => ({
+      method: 'POST', path, access: 'session',
+      // Two paths of 4,096 characters fit, in whatever way JSON writes them.
+      async handle(q, r) { const body = await readJson(q, 64 * 1024); json(r, 200, await part<ChangesApi, unknown>('worktrees', context.changes, c => c[name](body))); },
+    })),
     { method: 'GET', path: '/api/tasks', access: 'session', handle: async (_q, r) => json(r, 200, await part('agents', context.tasks, t => t.list())) },
     ...(['add', 'assign', 'reply', 'close'] as const).map(tasksRoute),
     { method: 'GET', path: '/api/settings', access: 'session', handle: (_q, r) => json(r, 200, { settings: settings(s => s.list()) }) },

@@ -1,21 +1,24 @@
 /** What the daemon's API answers, taken from the daemon's own types so the page and the routes cannot drift apart. Types only. */
-import type { PublicAccount } from '../daemon/accounts';
+import type { AccountList, PublicAccount } from '../daemon/accounts';
 import type { ProjectWarning, PublicProject } from '../daemon/projects';
 import type { SettingView } from '../daemon/settings';
 import type { PublicTerminalInfo } from '../daemon/terminals';
-import type { AgentsEvent, AgentState, AgentStatus, AgentTask, PublicAgent, TaskColumn, TaskMessage, TasksEvent } from '../daemon/agent-types';
+import type { AgentChanges, AgentsEvent, AgentState, AgentStatus, AgentTask, ChangedFile, FileChanges, MergeAnswer, PublicAgent, TaskColumn, TaskMessage, TasksEvent } from '../daemon/agent-types';
 
-export type { AgentsEvent, AgentState, AgentStatus, AgentTask, PublicAgent, TaskColumn, TaskMessage, TasksEvent };
+export type { AgentChanges, AgentsEvent, AgentState, AgentStatus, AgentTask, ChangedFile, FileChanges, MergeAnswer, PublicAgent, TaskColumn, TaskMessage, TasksEvent };
 export type { ProjectWarning, PublicAccount, PublicProject, PublicTerminalInfo, SettingView };
 
 export interface ProjectsAnswer { projects: PublicProject[]; warnings: ProjectWarning[] }
-export interface AccountsAnswer { accounts: PublicAccount[] }
+export type AccountsAnswer = AccountList;
 export interface TerminalsAnswer { terminals: PublicTerminalInfo[] }
 export interface OpenAnswer { terminal: PublicTerminalInfo; capture: boolean }
 export interface TicketAnswer { terminal: string; ticket: string; port: number }
 export interface SettingsAnswer { settings: SettingView[] }
 export interface AgentsAnswer { agents: PublicAgent[] }
 export interface AgentAnswer { agent: PublicAgent }
+export interface AgentAddedAnswer { agent: PublicAgent; note?: string }
+export interface ChangesAnswer { changes: AgentChanges }
+export interface FileChangesAnswer { file: FileChanges }
 export interface AgentRemovedAnswer { removed: true; kept?: { path: string; branch: string } }
 export interface TasksAnswer { tasks: AgentTask[] }
 export interface TaskAnswer { task: AgentTask }

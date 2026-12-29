@@ -1,6 +1,6 @@
 # xDev Agents design, part 1b: easier to start, to notice and to finish
 
-Status: draft, waits for the owner.
+Status: approved by the owner on 2026-12-29, all five features, with a merge when the person presses the button.
 
 Asked for on 2026-12-29: more features, simple ones that work.
 

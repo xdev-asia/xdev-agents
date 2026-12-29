@@ -56,7 +56,12 @@ export interface PublicAccount {
   linked?: true;
   /** A Claude account's quota from its snapshot file; `windows` is empty when there is none. */
   quota?: AccountUsage;
+  /** A Claude account: whether its CLI says that it is signed in. Absent when that is not known. */
+  signedIn?: boolean;
 }
+
+/** `ownSignIn`: this computer has a `~/.claude` that no account uses yet, so the page can offer it. */
+export interface AccountList { accounts: PublicAccount[]; ownSignIn?: true }
 
 export interface DaemonAccountsOptions {
   dataFolder: string;
@@ -93,7 +98,7 @@ export class DaemonAccounts {
     this.profiles = new TerminalProfiles(options.dataFolder);
   }
 
-  async list(): Promise<{ accounts: PublicAccount[] }> {
+  async list(): Promise<AccountList> {
     return { accounts: await Promise.all((await this.profiles.list()).map(profile => this.view(profile))) };
   }
 
