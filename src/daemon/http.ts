@@ -33,7 +33,7 @@ export interface DaemonContext {
   /** The built page (`app.js`, `app.css`); `dist/web` by default. */
   webFolder?: string;
   log(line: string): void;
-  /** Port of the pty host when one runs, for the page's connect-src; `terminals.port` when the daemon holds terminals. */
+  /** Port of the pty host when one runs, for the status; `terminals.port` when the daemon holds terminals. */
   ptyPort?: number;
   /** The terminals of the pty host (terminals.ts); without it the terminals API answers 503. */
   terminals?: DaemonTerminals;
@@ -100,14 +100,14 @@ function readJson(request: IncomingMessage, limit = bodyLimit): Promise<Record<s
 }
 
 /**
- * The CSP of the page: no inline script and no frames. `connect-src` names the
- * daemon's `/ws` and, once a pty host runs, its port for the terminal streams (`ws://127.0.0.1:<port>/term/<id>`). `style-src` also
+ * The CSP of the page: no inline script and no frames. `connect-src` allows WebSockets to this computer on every port: the daemon's `/ws`, and
+ * the terminal streams of the pty host (`ws://127.0.0.1:<port>/term/<id>`), which may start after the page was loaded, or again on another
+ * port. A terminal host takes nobody without a ticket. `style-src` also
  * allows inline styles: xterm.js writes `<style>` elements of its own (the scrollbar, the cell size, the theme colours), which
  * `style-src 'self'` blocks. Only styles are widened; `script-src` stays `'self'`, so injected markup still runs no script.
  */
-export function shellCsp(port: number, ptyPort?: number): string {
-  const connect = [`'self'`, `ws://127.0.0.1:${port}`, ...(ptyPort ? [`ws://127.0.0.1:${ptyPort}`] : [])].join(' ');
-  return `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ${connect}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+export function shellCsp(): string {
+  return `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:*; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }
 
 /** The bearer secret of a request, if any. */
@@ -217,7 +217,7 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
   }
 
   const routes: Route[] = [
-    { method: 'GET', path: '/', access: 'static', handle: (_q, r) => send(r, 200, shellHtml, 'text/html; charset=utf-8', { 'Content-Security-Policy': shellCsp(context.port, ptyPort()) }) },
+    { method: 'GET', path: '/', access: 'static', handle: (_q, r) => send(r, 200, shellHtml, 'text/html; charset=utf-8', { 'Content-Security-Policy': shellCsp() }) },
     {
       // The built page: the bundle and its stylesheet, from a fixed list; nothing else of the folder is served.
       method: 'GET', path: /^\/web\/(app\.js|app\.css)$/, access: 'static',

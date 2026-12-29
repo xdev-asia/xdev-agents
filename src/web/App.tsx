@@ -78,8 +78,8 @@ function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 
   const [theme, setTheme] = useTheme();
   const [version, setVersion] = useState('');
   const listeners = useRef(new Set<EventsListener>());
-  // One link for the API and the events socket: a reconnect or a failed call makes the next call prove the daemon first.
-  const link = useMemo(() => new DaemonLink(), []);
+  // One link for the API and the events socket: at the start, and after a reconnect or a failed call, the next call proves the daemon first.
+  const link = useMemo(() => new DaemonLink(true), []);
   const api = useMemo(
     () => createApi(env, session, () => onEnded({ status: 'signed-out', message: texts.sessionEnded }), link),
     [env, session, onEnded, link, texts]

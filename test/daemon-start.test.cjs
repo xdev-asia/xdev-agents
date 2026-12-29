@@ -160,6 +160,36 @@ describe('ensureDaemon', () => {
       rmSync(data, { recursive: true, force: true });
     }
   });
+
+  test('a daemon that was killed left its file, and another program has its port since: a new daemon is started', async () => {
+    const data = mkdtempSync(join(tmpdir(), 'xdev-start-squat-'));
+    const seen = [];
+    const server = createServer((req, res) => {
+      seen.push(req.url);
+      const chunks = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        const c = token();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ challenge: c, proof: proof(randomBytes(32), 'daemon', server.address().port, body.challenge, c) }));
+      });
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      writeFileSync(join(data, 'daemon.key'), randomBytes(32));
+      const ended = spawnSync(process.execPath, ['-e', '']).pid;
+      writeFileSync(join(data, 'daemon.json'), JSON.stringify({ pid: ended, port: server.address().port, version: 'x', startedAt: '' }));
+      let spawned = 0;
+      assert.equal(await findDaemon(data, 2000), undefined);
+      await assert.rejects(ensureDaemon({ data, spawnDaemon: () => { spawned++; }, timeoutMs: 100, startWaitMs: 300 }), DaemonStartFailed);
+      assert.equal(spawned, 1);
+      assert.ok(seen.every(path => path === '/local/hello'), 'no request for a code or anything else was sent');
+    } finally {
+      server.close();
+      rmSync(data, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('one daemon for a data folder', () => {

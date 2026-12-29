@@ -226,7 +226,7 @@ describe('the page the daemon serves', () => {
     assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/, 'no inline script');
     assert.doesNotMatch(html, /\son[a-z]+=|javascript:|<style/i, 'no inline handler or style');
     assert.doesNotMatch(html, /https?:\/\//, 'the page loads nothing from another origin');
-    assert.equal(page.headers['content-security-policy'], shellCsp(daemon.port));
+    assert.equal(page.headers['content-security-policy'], shellCsp());
   });
 
   test('the assets are served under /web/ with their types, and nothing else of the folder is', async () => {

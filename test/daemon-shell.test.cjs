@@ -38,6 +38,7 @@ function loadShell(url, port, { impostor } = {}) {
     location: window.location, history: window.history, storage: window.sessionStorage, crypto: webcrypto,
     fetch: async (path, init) => {
       calls.push({ path, hashAtCall: window.location.hash, body: init.body });
+      if (impostor?.silent) throw new Error('ECONNREFUSED');
       if (impostor?.active && path === '/api/session/verify') return { ok: true, status: 200, json: async () => ({ proof: token() }) };
       return post(port, path, init.body);
     },
@@ -105,14 +106,50 @@ describe('shell session', () => {
     assert.equal(verifies(), before + 1);
 
     // Something else answers on the port: the shell asks, gets a wrong proof, and sends no secret.
+    const { secret } = JSON.parse(shell.window.sessionStorage.getItem(storageKey));
     impostor.active = true;
     shell.sockets[1].onclose({ code: 1006 });
     await until(() => verifies() === before + 2);
     await until(() => /could not prove/.test(shell.status()));
     assert.equal(shell.sockets.length, 2, 'no WebSocket with the secret was opened');
-    const secret = JSON.parse(shell.window.sessionStorage.getItem(storageKey)).secret;
     assert.ok(!shell.calls.slice(-1)[0].body.includes(secret), 'the verify request does not carry the secret');
+    assert.equal(shell.window.sessionStorage.getItem(storageKey), null, 'a page of that program is the same origin and could read it');
     shell.close();
+  });
+
+  test('a daemon that is away for a moment is waited for, with the secret out of the storage meanwhile', async () => {
+    const impostor = { active: false, silent: false };
+    const shell = loadShell(`http://127.0.0.1:${daemon.port}/#code=${await code()}`, daemon.port, { impostor });
+    await until(() => shell.sockets.length === 1);
+    const stored = shell.window.sessionStorage.getItem(storageKey);
+    const verifies = () => shell.calls.filter(c => c.path === '/api/session/verify').length, before = verifies();
+    impostor.silent = true;
+    shell.sockets[0].onclose({ code: 1006 });
+    await until(() => verifies() >= before + 2);
+    assert.doesNotMatch(shell.status(), /could not prove|ended/);
+    assert.equal(shell.window.sessionStorage.getItem(storageKey), null);
+    impostor.silent = false;
+    await until(() => shell.sockets.length === 2);
+    assert.equal(shell.window.sessionStorage.getItem(storageKey), stored, 'a reload finds the session again');
+    shell.close();
+  });
+
+  test('a session that the daemon does not know any more has ended, and is no reason for an alarm', async () => {
+    const page = hash => ({
+      location: new JSDOM('', { url: `http://127.0.0.1:${daemon.port}/${hash}` }).window.location, history: { replaceState() {} },
+      storage: new JSDOM('', { url: `http://127.0.0.1:${daemon.port}/` }).window.sessionStorage, crypto: webcrypto,
+      fetch: (path, init) => post(daemon.port, path, init.body), WebSocket: class {}
+    });
+    const unknown = page('');
+    unknown.storage.setItem(storageKey, JSON.stringify({ id: 'gone', secret: 'x' }));
+    const start = await startSession(unknown);
+    assert.deepEqual([start.status, start.message], ['signed-out', sessionTexts(undefined).sessionEnded]);
+    assert.equal(unknown.storage.getItem(storageKey), null);
+
+    let ended = 0;
+    const api = createApi(page(''), { id: 'gone', secret: 'x' }, () => { ended++; }, new DaemonLink(true));
+    await assert.rejects(api.get('/api/status'), error => error.status === 401 && /session ended/.test(error.message));
+    assert.equal(ended, 1);
   });
 
   test('a close with 4401 forgets the secret and does not reconnect', async () => {
@@ -244,7 +281,7 @@ describe('the way back in names the app menu in the desktop app', () => {
       assert.equal(/Choose Sign in again in the app menu/.test(second.message), desktop);
       refused.window.close();
 
-      const unproven = envFor(userAgent, '', refuse);
+      const unproven = envFor(userAgent, '', async () => ({ ok: true, status: 200, json: async () => ({ proof: 'no' }) }));
       unproven.window.sessionStorage.setItem(storageKey, JSON.stringify({ id: 'i', secret: 's' }));
       const third = await startSession(unproven.env);
       assert.equal(third.status, 'unproven');

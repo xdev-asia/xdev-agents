@@ -449,7 +449,7 @@ describe('CSP and headers', () => {
   test('the shell page has script-src self, no inline script, and no frames', async () => {
     const page = await call(server.port, '/');
     const csp = page.headers['content-security-policy'];
-    assert.equal(csp, shellCsp(server.port));
+    assert.equal(csp, shellCsp());
     assert.match(csp, /script-src 'self';/);
     assert.match(csp, /default-src 'none'/);
     assert.doesNotMatch(csp, /frame-src/);
@@ -463,8 +463,8 @@ describe('CSP and headers', () => {
     assert.equal(page.headers['access-control-allow-origin'], undefined);
   });
 
-  test('the shell CSP lets the page reach the pty host port when one is known', () => {
-    assert.match(shellCsp(8840, 8841), /connect-src 'self' ws:\/\/127\.0\.0\.1:8840 ws:\/\/127\.0\.0\.1:8841;/);
+  test('the shell CSP lets the page reach a pty host that starts later or on another port, and nothing outside of this computer', () => {
+    assert.match(shellCsp(), /connect-src 'self' ws:\/\/127\.0\.0\.1:\*;/);
   });
 
   test('a body over the limit of its route is refused', async () => {

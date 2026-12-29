@@ -46,6 +46,9 @@ jobs:
       - name: Build the desktop app, unpacked
         run: npm run build:dir
         working-directory: desktop
+        env:
+          # The packager signs nothing in a pull request otherwise. There is no key: on macOS it is the ad hoc signature, without which nothing starts.
+          CSC_FOR_PULL_REQUEST: true
       - name: Tests of the desktop app
         run: npm test
         working-directory: desktop

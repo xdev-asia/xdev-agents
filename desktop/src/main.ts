@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, Menu, protocol, session, shell, type WebContents } from 'electron';
 import { join, resolve } from 'node:path';
 import { appName, desktopMarker } from '../../src/names';
+import { redact } from '../../src/daemon/auth';
 import { defaultDataFolder } from '../../src/daemon/paths';
 import { Controller } from './controller';
 import { Daemon } from './daemon';
@@ -28,7 +29,7 @@ let window: BrowserWindow | undefined;
 let local = waitingPage('Opening the page');
 let controller: Controller;
 
-/** Loads an address. The error of Electron repeats the address, and with it the code, so it is not passed on. */
+/** Loads an address. The error of Electron repeats the address, and with it the code, so it is not passed on; nor is its warning, see below. */
 async function load(url: string): Promise<void> {
   try {
     await window?.loadURL(url);
@@ -128,6 +129,10 @@ function fail(title: string, text: string): void {
   dialog.showErrorBox(title, text);
   app.exit(1);
 }
+
+// Electron warns of each page that did not load, with its whole address: that of a sign-in holds the one-time code.
+process.removeAllListeners('warning');
+process.on('warning', ({ name, message }) => console.warn(`${name}: ${redact(message)}`));
 
 // Asked first: enableSandbox takes the switch away, while the processes that were started before this line stay without the outer part of the sandbox.
 const unprotected = app.commandLine.hasSwitch('no-sandbox') || Boolean(process.env.ELECTRON_DISABLE_SANDBOX);

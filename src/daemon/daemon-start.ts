@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { appName } from '../names';
 import { keyFile, proof, sameProof, token } from './auth';
 import { daemonFile, type DaemonInfo } from './paths';
+import { processAlive } from './pty-client';
 
 /**
  * Finding and starting the daemon, without the command line. `cli.ts` and the desktop app both call
@@ -77,7 +78,8 @@ export interface FoundDaemon {
 
 /**
  * The daemon of the data folder, proven with daemon.key, or undefined when none answers. Throws DaemonRefused when the recorded port
- * is held by a program that cannot prove itself.
+ * is held by a program that cannot prove itself while the recorded process is there. Without that process the file is what a daemon left that
+ * was killed, and whoever has its port since then is no reason not to start a new one.
  */
 export async function findDaemon(data: string, timeoutMs = 5000): Promise<FoundDaemon | undefined> {
   const found = readInfo(data);
@@ -85,7 +87,7 @@ export async function findDaemon(data: string, timeoutMs = 5000): Promise<FoundD
   try {
     return { ...found, status: await provenRequest(found.info.port, found.key, 'status', timeoutMs) };
   } catch (error) {
-    if (error instanceof DaemonRefused) throw error;
+    if (error instanceof DaemonRefused && processAlive(found.info.pid)) throw error;
     return undefined;
   }
 }
