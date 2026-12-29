@@ -438,7 +438,8 @@ export class PtyHost extends EventEmitter {
     this.terminals.set(id, terminal);
     terminalOpened(this.slots, env);
     pty.onData(data => this.output(terminal, data));
-    pty.onExit(({ exitCode }) => this.exited(terminal, exitCode));
+    // A program that a signal ended has the code 0 here; the shells say 128 and the number of the signal.
+    pty.onExit(({ exitCode, signal }) => this.exited(terminal, signal ? 128 + signal : exitCode));
     const info = this.info(terminal);
     this.event({ event: 'opened', terminal: info });
     return info;

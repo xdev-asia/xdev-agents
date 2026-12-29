@@ -112,7 +112,7 @@ async function world(options = {}) {
     lostOnes: new Set(), configFor: agent => { calls.push(['tools', agent]); return join(data, `tools-${agent}.json`); },
     lost: agent => tools.lostOnes.has(agent), revoke: agent => { calls.push(['revoke', agent]); },
   };
-  const sender = { holds: new Map(), hold: agent => sender.holds.get(agent), forget: agent => { calls.push(['sender forgets', agent]); } };
+  const sender = { holds: new Map(), silentOnes: new Set(), hold: agent => sender.holds.get(agent), silent: agent => sender.silentOnes.has(agent), forget: agent => { calls.push(['sender forgets', agent]); } };
   const alive = new Set(), told = [], log = [], launches = [];
   const make = more => {
     const agents = new DaemonAgents({
@@ -292,6 +292,18 @@ describe('a start', () => {
     assert.match(w.terminals.args(), /--session-id/);
     w.agents.seen(id, { at: w.clock.now, event: 'UserPromptSubmit' }, w.events.observed(id));
     assert.equal(w.agents.status(id).detail, undefined, 'the note goes with the next prompt');
+  });
+
+  given('is in no known state while nothing is heard of it after an Enter, whatever its events say', async w => {
+    const { id } = await w.add();
+    await w.start(id);
+    w.events.set(id, { state: 'idle', since: w.clock.now });
+    assert.equal(w.agents.status(id).state, 'idle');
+    w.sender.silentOnes.add(id);
+    assert.equal(w.agents.status(id).state, 'unknown');
+    assert.match(w.agents.status(id).detail, /says nothing/);
+    w.sender.silentOnes.delete(id);
+    assert.equal(w.agents.status(id).state, 'idle');
   });
 
   given('takes the session that the events of this run name, and no other', async w => {

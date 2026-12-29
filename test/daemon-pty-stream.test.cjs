@@ -426,6 +426,18 @@ test('the quota slots live in the pty host over a synchronous view of its termin
   }
 });
 
+test('a program that a signal ended has a code that says so', async () => {
+  const h = await fakeHost();
+  try {
+    const { id } = await h.open('x', [], { keepOnExit: true });
+    h.ptys[0].emit('exit', { exitCode: 0, signal: 9 });
+    await sleep(20);
+    assert.equal(h.host.list().find(terminal => terminal.id === id).exited.code, 137);
+  } finally {
+    await h.close();
+  }
+});
+
 /** A pty host whose clock only the test moves, one tab, and the `typed` events as `[milliseconds since the start, open]`. */
 async function typing() {
   // Tickets go by the clock of the computer, so the clock of the host begins there.

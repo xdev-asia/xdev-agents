@@ -82,7 +82,7 @@ export class AgentParts {
       agents.changed(agent);
     };
     sender.onMessage = (agent, message, state) => tasks.message(agent, message, state);
-    sender.onHold = agent => agents.changed(agent);
+    sender.onHold = sender.onSilent = agent => agents.changed(agent);
     agents.onChange = event => {
       if (event.type === 'agent.removed') tasks.agentRemoved(event.agent);
       tell(event);

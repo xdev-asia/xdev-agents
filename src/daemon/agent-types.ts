@@ -221,10 +221,14 @@ export interface MessageSender {
   /** The person says the input field is theirs to give: ends a hold. The agent must still be idle for a message to go out. */
   sendNow(agent: string): void;
   hold(agent: string): Hold | undefined;
+  /** Whether nothing was heard of the agent since an Enter that is more than 10 s ago: its state is not known then, whatever the events say. */
+  silent(agent: string): boolean;
+  /** `silent` of this agent is another now. */
+  onSilent: ((agent: string) => void) | undefined;
   onMessage: ((agent: string, message: string, state: MessageState) => void) | undefined;
   onHold: ((agent: string, hold: Hold | undefined) => void) | undefined;
   /** What the sender is told: an event of the hooks, a change of the state, and that a person typed in the terminal of the agent. */
-  event(agent: string, event: AgentEvent): void;
+  event(agent: string, event: AgentEvent, observed: Observed): void;
   state(agent: string, state: AgentState): void;
   typed(agent: string): void;
   forget(agent: string): void;

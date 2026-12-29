@@ -40,7 +40,7 @@ export interface DaemonAgentsOptions {
   worktrees: Worktrees;
   events: AgentEvents;
   tools?: Pick<AgentTools, 'configFor' | 'lost' | 'revoke'>;
-  sender?: Pick<MessageSender, 'hold' | 'forget'>;
+  sender?: Pick<MessageSender, 'hold' | 'silent' | 'forget'>;
   launchFiles?: (agent: Agent, capture: Capture | undefined) => LaunchFiles | Promise<LaunchFiles>;
   log(line: string): void;
   now?: () => number;
@@ -284,7 +284,9 @@ export class DaemonAgents implements AgentsApi {
     const outputAt = this.outputs.get(id), startedAt = agent.startedAt ?? agent.createdAt;
     const seen = isClaude(agent) ? this.options.events.observed(id) : undefined;
     const ofThisRun = seen && seen.since >= startedAt && !(seen.state === 'stopped' && seen.since <= (this.openedAt.get(id) ?? 0));
-    const { state, since, detail = note } = ofThisRun ? seen : { state: 'unknown' as const, since: startedAt };
+    const silent = ofThisRun && seen.state !== 'stopped' && this.options.sender?.silent(id);
+    const { state, since, detail = note } = silent ? { state: 'unknown' as const, since: seen.since, detail: 'It says nothing since the last message was sent. Look at its terminal.' }
+      : ofThisRun ? seen : { state: 'unknown' as const, since: startedAt };
     const resetsAt = state === 'limit' ? resetOf(this.quotas.get(agent.account)) : undefined;
     return { state, since, ...(detail ? { detail } : {}), ...(outputAt ? { outputAt } : {}), ...(resetsAt ? { resetsAt } : {}) };
   }
