@@ -36,9 +36,10 @@ describe('the page in jsdom', () => {
     const page = await open();
     await until(() => page.button('Projects'), 'the navigation');
     assert.equal(page.window.location.href, `http://127.0.0.1:${daemon.port}/`);
-    for (const label of ['Terminals', 'Accounts', 'Projects', 'Settings']) assert.ok(page.button(label), `${label} in the navigation`);
+    for (const label of ['Agents', 'Terminals', 'Accounts', 'Projects', 'Settings']) assert.ok(page.button(label), `${label} in the navigation`);
     await until(() => page.sockets.length === 1, 'the events socket');
     assert.equal(page.sockets[0].address, `ws://127.0.0.1:${daemon.port}/ws`);
+    page.click(page.button('Terminals'));
     // This daemon has no pty host: the Terminals page says so with a way to retry, not an empty page.
     await until(() => /The terminals did not load/.test(page.text()), 'the terminals error state');
     assert.match(page.text(), /This daemon runs without terminals/);

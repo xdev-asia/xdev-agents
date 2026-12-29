@@ -35,14 +35,15 @@ function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; onAdded: 
   );
 }
 
-function trustBody(project: PublicProject): ReactNode {
+/** What a person agrees to with the trust of a project, or gives up; also shown where an agent needs it. */
+export function trustBody(project: PublicProject): ReactNode {
   return project.trusted ? (
-    <p>{project.name} goes back to untrusted. A terminal can no longer open there with bypass permissions. Terminals that are open go on.</p>
+    <p>{project.name} goes back to untrusted. Agents can no longer start there, and a terminal can no longer open there with bypass permissions. What runs now goes on.</p>
   ) : (
     <>
       <p>
-        Trusting {project.name} lets terminals open in this folder with bypass permissions, where a CLI changes files and runs commands without
-        asking first, and lets {appName} add the status line that reads the quota to Claude Code there.
+        Trusting {project.name} lets agents start in this folder, lets {appName} add its hooks and the status line that reads the quota to Claude Code
+        there, and lets terminals open with bypass permissions, where a CLI changes files and runs commands without asking first.
       </p>
       <p>Trust a folder only when you know what is in it, as you would before running its scripts.</p>
     </>
@@ -92,7 +93,7 @@ export function ProjectsPage(): ReactNode {
     <>
       <PageHeader
         title="Projects"
-        description="The folders terminals open in. A project is untrusted until you trust it."
+        description="The folders your agents work in. A project is untrusted until you trust it, and agents start only in a trusted one."
         actions={<Button variant="primary" icon="plus" onClick={() => setAdding(true)}>Add project</Button>}
       />
       <Loaded state={state} reload={reload} what="projects">
@@ -110,7 +111,7 @@ export function ProjectsPage(): ReactNode {
               empty={(
                 <EmptyState
                   size="center" icon="folder" title="No projects yet"
-                  hint="Add a folder to open terminals in it."
+                  hint="Add the folder of one to let agents work in it."
                   actions={<Button variant="primary" icon="plus" onClick={() => setAdding(true)}>Add project</Button>}
                 />
               )}

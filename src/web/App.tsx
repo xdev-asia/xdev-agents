@@ -5,15 +5,19 @@ import {
 } from '@xdev-asia/ui';
 import { appName, storageKeys } from '../names';
 import { AccountsPage } from './AccountsPage';
+import { AgentsContext, useAgentsData } from './agents-data';
+import { AgentsPage, type AgentsPlace } from './AgentsPage';
+import { needing, pageTitle } from './agents-view';
 import { ApiContext, Boundary } from './common';
 import { ProjectsPage } from './ProjectsPage';
 import { browserEnv, connectEvents, createApi, DaemonLink, sessionTexts, startSession, type EventsState, type SessionStart } from './session';
 import { SettingsPage } from './SettingsPage';
 import { TerminalsPage, type EventsListener } from './TerminalsPage';
 
-type Page = 'terminals' | 'accounts' | 'projects' | 'settings';
+type Page = 'agents' | 'terminals' | 'accounts' | 'projects' | 'settings';
 
-const pages: Array<{ id: Page; label: string; icon: 'terminal' | 'accounts' | 'folder' | 'settings' }> = [
+const pages: Array<{ id: Page; label: string; icon: 'agents' | 'terminal' | 'accounts' | 'folder' | 'settings' }> = [
+  { id: 'agents', label: 'Agents', icon: 'agents' },
   { id: 'terminals', label: 'Terminals', icon: 'terminal' },
   { id: 'accounts', label: 'Accounts', icon: 'accounts' },
   { id: 'projects', label: 'Projects', icon: 'folder' },
@@ -66,7 +70,8 @@ function SignedOut({ start }: { start: Exclude<SessionStart, { status: 'ready' }
 function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 'ready' }>['session']; onEnded: (start: Exclude<SessionStart, { status: 'ready' }>) => void }): ReactNode {
   const env = useMemo(browserEnv, []);
   const texts = sessionTexts(env.userAgent);
-  const [page, setPage] = useState<Page>('terminals');
+  const [page, setPage] = useState<Page>('agents');
+  const [place, setPlace] = useState<AgentsPlace>({ tab: 'agents', project: '' });
   const [navOpen, setNavOpen] = useState(false);
   const [terminal, setTerminal] = useState<string | undefined>(undefined);
   const [connection, setConnection] = useState<EventsState>('connecting');
@@ -105,6 +110,14 @@ function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 
     return () => { listeners.current.delete(listener); };
   }, []);
 
+  const agents = useAgentsData(api, subscribe);
+  const title = pageTitle(agents.agents), waiting = needing(agents.agents).length;
+  const waits = waiting ? `${waiting} ${waiting === 1 ? 'agent needs' : 'agents need'} you` : undefined;
+  useEffect(() => {
+    document.title = title;
+    return () => { document.title = appName; };
+  }, [title]);
+
   const signOut = useCallback(async (everywhere: boolean) => {
     await api.post(everywhere ? '/api/session/end-all' : '/api/session/end');
     env.storage.removeItem(storageKeys.session);
@@ -113,21 +126,27 @@ function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 
 
   const status = connectionStatus[connection];
   const choose = (next: Page) => {
+    // From an open agent, Agents leads back to the list.
+    if (next === 'agents' && page === 'agents') setPlace(current => ({ ...current, agent: undefined }));
     setPage(next);
     setNavOpen(false);
   };
 
   return (
     <ApiContext.Provider value={api}>
+      <AgentsContext.Provider value={agents}>
       <AppShell
         navOpen={navOpen} onNavOpenChange={setNavOpen}
         brand={<><BrandMark size={20} /><span>{appName}</span></>}
-        nav={<NavList title="Pages" value={page} onSelect={id => choose(id as Page)} items={pages.map(item => ({ id: item.id, label: item.label, icon: item.icon }))} />}
+        nav={<NavList title="Pages" value={page} onSelect={id => choose(id as Page)} items={pages.map(item => ({ ...item, ...(item.id === 'agents' && waits ? { tone: 'warn' as const, toneLabel: waits } : {}) }))} />}
         navFooter={<ServiceStatus tone={status.tone} label={status.label} detail={version ? `v${version}` : undefined} />}
         actions={<ThemeSwitch variant="icons" value={theme} onChange={setTheme} />}
       >
         <Boundary key={page} what={`${page} page`}>
-        {page === 'terminals' ? (
+        <p className="sr-only" role="status">{waits}</p>
+        {page === 'agents' ? (
+          <AgentsPage place={place} onPlace={setPlace} subscribe={subscribe} onOpenPage={choose} />
+        ) : page === 'terminals' ? (
           <TerminalsPage selected={terminal} onSelect={setTerminal} subscribe={subscribe} onOpenAccounts={() => choose('accounts')} />
         ) : page === 'accounts' ? (
           <AccountsPage onOpened={id => { setTerminal(id); choose('terminals'); }} />
@@ -138,6 +157,7 @@ function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 
         )}
         </Boundary>
       </AppShell>
+      </AgentsContext.Provider>
     </ApiContext.Provider>
   );
 }

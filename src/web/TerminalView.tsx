@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
-import { Banner, Button, IconButton, SearchInput, onThemeChange, readThemeColors } from '@xdev-asia/ui';
+import { Banner, Button, IconButton, Kbd, SearchInput, onThemeChange, readThemeColors } from '@xdev-asia/ui';
 import type { PublicTerminalInfo, TerminalsAnswer, TicketAnswer } from './api-types';
+import { leaveTerminal } from './focus';
 import { sanitizePaste } from './paste';
 import { b64url } from './session';
 import { linkTarget, parseStreamMessage, sameSize, sizeMessage, sizeToApply, streamAddress, streamProtocols, usableSize, type TerminalSize } from './terminal-stream';
@@ -33,6 +34,7 @@ function terminalTheme(root: Element): { background?: string; foreground?: strin
 export function TerminalView({ terminal, onSize }: { terminal: PublicTerminalInfo; /** Must keep its identity: it is read when the view opens. */ onSize?: (size: TerminalSize & { terminal: string }) => void }): ReactNode {
   const api = useApi();
   const host = useRef<HTMLDivElement>(null);
+  const leaveId = useId();
   const [connection, setConnection] = useState<Connection>('connecting');
   const [detail, setDetail] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -191,6 +193,7 @@ export function TerminalView({ terminal, onSize }: { terminal: PublicTerminalInf
         />
         <IconButton icon="arrow-up" size="sm" label="Previous match" onClick={() => find(true)} />
         <IconButton icon="arrow-down" size="sm" label="Next match" onClick={() => find(false)} />
+        <span className="app-muted app-term-leave" id={leaveId}><Kbd>F6</Kbd> leaves the terminal</span>
       </div>
       {connection === 'closed' ? (
         <Banner tone="warn" title="This terminal is not connected" action={<Button variant="secondary" onClick={() => setAttempt(value => value + 1)}>Reconnect</Button>}>
@@ -198,7 +201,16 @@ export function TerminalView({ terminal, onSize }: { terminal: PublicTerminalInf
         </Banner>
       ) : null}
       {connection === 'exited' ? <Banner tone="info" title="This terminal has ended">{detail} Close it when you are done reading.</Banner> : null}
-      <div ref={host} className="app-term-host" role="region" aria-label={`Terminal ${terminal.name}`} aria-busy={connection === 'connecting'} />
+      <div
+        ref={host} className="app-term-host" role="region" aria-label={`Terminal ${terminal.name}`} aria-describedby={leaveId} aria-busy={connection === 'connecting'}
+        // The program gets every other key, Tab too, so there has to be one that leads out. Caught before xterm.js sees it.
+        onKeyDownCapture={event => {
+          if (event.key !== 'F6' || event.ctrlKey || event.altKey || event.metaKey) return;
+          event.preventDefault();
+          event.stopPropagation();
+          leaveTerminal(event.currentTarget, event.shiftKey);
+        }}
+      />
     </div>
   );
 }

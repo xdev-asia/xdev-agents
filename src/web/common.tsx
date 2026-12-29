@@ -1,5 +1,6 @@
 import { Component, createContext, useCallback, useContext, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { Banner, Button, Dialog, Spinner, toast } from '@xdev-asia/ui';
+import { useDialogFocus } from './focus';
 import type { Api } from './session';
 
 /** The daemon's API with the session secret; provided once the page is signed in. */
@@ -97,6 +98,8 @@ export interface ConfirmRequest {
 export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; onClose: () => void }): ReactNode {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const content = useRef<HTMLDivElement>(null);
+  useDialogFocus(content);
   async function confirm(): Promise<void> {
     setBusy(true);
     setError('');
@@ -113,7 +116,7 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; o
       modal alert={request.danger} tone={request.danger ? 'danger' : 'default'} title={request.title}
       confirmLabel={request.confirmLabel} busy={busy} onConfirm={() => { void confirm(); }} onCancel={onClose}
     >
-      <div className="app-stack">
+      <div className="app-stack" ref={content}>
         {request.body}
         {error ? <Banner tone="danger" title="This did not work">{error}</Banner> : null}
       </div>

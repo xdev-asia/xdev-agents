@@ -49,7 +49,12 @@ describe('the Terminals page', { skip }, () => {
     for (const path of [data, bin, work]) try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* left in the temporary folder */ }
   });
 
-  const open = async () => loadPage(`http://127.0.0.1:${daemon.port}/#code=${await codeFor(daemon.port, key)}`, daemon.port, { realSockets: true });
+  /** The page, signed in and on Terminals: Agents comes first. */
+  const open = async () => {
+    const page = loadPage(`http://127.0.0.1:${daemon.port}/#code=${await codeFor(daemon.port, key)}`, daemon.port, { realSockets: true });
+    page.click(await until(() => page.button('Terminals'), 'the navigation'));
+    return page;
+  };
   const screen = page => [...page.window.document.querySelectorAll('.xterm-rows > div')].map(row => row.textContent).join('\n');
 
   test('with no terminal it says so and points at the accounts', async () => {

@@ -1,8 +1,12 @@
-import { useMemo, useState, type ReactNode } from 'react';
-import { Banner, Button, DataTable, Dialog, EmptyState, Field, IconButton, Meter, PageHeader, Segmented, Select } from '@xdev-asia/ui';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { Banner, Button, DataTable, Dialog, EmptyState, Field, FormDialog, IconButton, Meter, PageHeader, Segmented, Select, Tag } from '@xdev-asia/ui';
 import { providers, type AccountsAnswer, type LaunchAction, type OpenAnswer, type Provider, type ProjectsAnswer, type PublicAccount, type PublicProject } from './api-types';
 import { quotaBars } from './quota';
 import { ConfirmDialog, Loaded, messageOf, notify, useApi, useLoad, type ConfirmRequest } from './common';
+import { useDialogFocus } from './focus';
+
+/** `linked`: its sign-in folder is one of this computer, used in place, and stays when the account is removed. */
+type Account = PublicAccount & { linked?: true };
 
 const providerName = (id: string): string => providers.find(provider => provider.id === id)?.name ?? id;
 
@@ -49,6 +53,51 @@ function AddAccountDialog({ onClose, onAdded }: { onClose: () => void; onAdded: 
         <Field label="Name" autoFocus maxLength={80} value={name} onChange={event => setName(event.target.value)} error={error || undefined} hint="For example Work or Personal." />
       </form>
     </Dialog>
+  );
+}
+
+const signInFolders: Record<Provider, string> = { claude: '~/.claude', codex: '~/.codex', gemini: '~/.gemini' };
+
+/** An account on a sign-in folder that exists on this computer, so nobody has to sign in twice. */
+function LinkAccountDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }): ReactNode {
+  const api = useApi();
+  const [provider, setProvider] = useState<Provider>('claude');
+  const [name, setName] = useState('');
+  const [path, setPath] = useState('');
+  const [tried, setTried] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const content = useRef<HTMLDivElement>(null);
+  useDialogFocus(content);
+  async function link(): Promise<void> {
+    setTried(true);
+    if (!name.trim() || !path.trim()) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.post('/api/accounts/link', { provider, name: name.trim(), path: path.trim() });
+      notify('Account added with the sign-in of this computer.');
+      onAdded();
+      onClose();
+    } catch (failure) {
+      setError(messageOf(failure));
+      setBusy(false);
+    }
+  }
+  return (
+    <FormDialog
+      title="Use a sign-in of this computer" description="For a CLI you are already signed in with. The folder is used where it is: nothing in it is copied, and it stays when you remove the account."
+      submitLabel="Use this sign-in" labels={{ saving: 'Adding…' }} busy={busy} onSubmit={() => { void link(); }} onCancel={onClose} error={error ? `The account was not added. ${error}` : undefined}
+    >
+      <div className="app-stack" ref={content}>
+        <Select label="Provider" value={provider} onChange={event => setProvider(event.target.value as Provider)} options={providers.map(item => ({ value: item.id, label: item.name }))} />
+        <Field label="Name" autoFocus autoComplete="off" maxLength={80} value={name} onChange={event => setName(event.target.value)} error={tried && !name.trim() ? 'Give the account a name of 1 to 80 characters.' : undefined} hint="For example Work or Personal." />
+        <Field
+          label="Folder with the sign-in" mono autoComplete="off" value={path} onChange={event => setPath(event.target.value)} placeholder={signInFolders[provider]}
+          error={tried && !path.trim() ? 'Enter the path of the folder.' : undefined} hint={`An absolute path, or one that begins with ~/. ${providerName(provider)} uses ${signInFolders[provider]} unless you changed that.`}
+        />
+      </div>
+    </FormDialog>
   );
 }
 
@@ -176,15 +225,18 @@ export function AccountsPage({ onOpened }: { onOpened: (terminal: string) => voi
   const { state, reload } = useLoad(() => api.get<AccountsAnswer>('/api/accounts'), []);
   const projects = useLoad(() => api.get<ProjectsAnswer>('/api/projects'), []);
   const [adding, setAdding] = useState(false);
+  const [linking, setLinking] = useState(false);
   const [renaming, setRenaming] = useState<PublicAccount | null>(null);
   const [opening, setOpening] = useState<PublicAccount | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const projectList = useMemo(() => (projects.state.status === 'ready' ? projects.state.data.projects : []), [projects.state]);
 
-  function askRemove(account: PublicAccount): void {
+  function askRemove(account: Account): void {
     setConfirm({
       title: `Remove ${account.name}?`,
-      body: (
+      body: account.linked ? (
+        <p>This closes the terminals that use {account.name}. The folder with its sign-in belongs to this computer and stays as it is.</p>
+      ) : (
         <p>
           This closes the terminals that use {account.name} and deletes its folder. The sign-in and the history the CLI keeps there are gone, and this cannot be undone.
         </p>
@@ -204,7 +256,12 @@ export function AccountsPage({ onOpened }: { onOpened: (terminal: string) => voi
       <PageHeader
         title="Accounts"
         description="The accounts the CLIs sign in with, and how much of each Claude quota is used."
-        actions={<Button variant="primary" icon="plus" onClick={() => setAdding(true)}>Add account</Button>}
+        actions={(
+          <>
+            <Button icon="link" onClick={() => setLinking(true)}>Use a sign-in of this computer</Button>
+            <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>Add account</Button>
+          </>
+        )}
       />
       <Loaded state={state} reload={reload} what="accounts">
         {({ accounts }) => (
@@ -215,15 +272,15 @@ export function AccountsPage({ onOpened }: { onOpened: (terminal: string) => voi
                 <section key={provider.id} className="app-stack" aria-labelledby={`accounts-${provider.id}`}>
                   <h2 id={`accounts-${provider.id}`} className="app-section">{provider.name}</h2>
                   {provider.note ? <p className="app-muted">{provider.note}</p> : null}
-                  <DataTable<PublicAccount>
+                  <DataTable<Account>
                     caption={`${provider.name} accounts`}
                     rows={rows}
                     rowKey={account => account.id}
-                    empty={<EmptyState title={`No ${provider.name} accounts yet`} hint="Add one, then sign in with it." />}
+                    empty={<EmptyState title={`No ${provider.name} accounts yet`} hint="Add one, or use a sign-in of this computer." />}
                     columns={[
                       {
                         key: 'name', header: 'Account', label: 'Account',
-                        cell: account => <span className="app-strong">{account.name}</span>
+                        cell: account => <span className="app-tags"><span className="app-strong app-path">{account.name}</span>{account.linked ? <Tag>This computer</Tag> : null}</span>
                       },
                       { key: 'quota', header: 'Quota', label: 'Quota', cell: account => <Quota account={account} /> },
                       {
@@ -249,6 +306,7 @@ export function AccountsPage({ onOpened }: { onOpened: (terminal: string) => voi
         )}
       </Loaded>
       {adding ? <AddAccountDialog onClose={() => setAdding(false)} onAdded={reload} /> : null}
+      {linking ? <LinkAccountDialog onClose={() => setLinking(false)} onAdded={reload} /> : null}
       {renaming ? <RenameDialog account={renaming} onClose={() => setRenaming(null)} onRenamed={reload} /> : null}
       {opening ? <OpenTerminalDialog account={opening} projects={projectList} onClose={() => setOpening(null)} onOpened={onOpened} /> : null}
       {confirm ? <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} /> : null}

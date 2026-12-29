@@ -1,4 +1,6 @@
 /* The daemon's page. Tokens of @xdev-asia/ui only: no raw colours or font sizes. */
+/* The names of the pages are short, and the terminals and the board want the width. */
+:root { --w-side: 13.5rem; }
 .app-stack { display: flex; flex-direction: column; gap: var(--x-space-4); min-width: 0; }
 .app-pane { display: flex; justify-content: center; padding: var(--x-space-8) 0; }
 .app-center { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--x-space-4); padding: var(--x-space-6); }
@@ -29,3 +31,78 @@
 .app-term-host .xterm { height: 100%; }
 /* xterm.js paints it black and gives it a scroll bar, which show below the last row; the scroll bar in use is another element. */
 .app-term-host .xterm .xterm-viewport { background-color: transparent; overflow: hidden; }
+.app-term-host:focus-within { outline: 2px solid var(--x-color-focus); outline-offset: 1px; }
+.app-term-leave { margin-left: auto; white-space: nowrap; }
+/* A phone has no such key, and little room. */
+@media (width < 40rem) { .app-term-leave { display: none; } }
+/* The heading of an agent takes the focus when it opens, to be read out; it is no control. */
+[data-focus-home]:focus { outline: none; }
+
+/* Text of agents, tasks and the person, as it was written; it cannot turn the direction of the words around it. */
+.app-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.app-clamp, .app-agents .x-board-card-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.app-box { padding: var(--x-space-3); border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--bg-2); }
+.app-part { display: flex; flex-direction: column; gap: var(--x-space-2); min-width: 0; }
+.app-part h3 { margin: 0; }
+.app-count { font: var(--type-mono); color: var(--text-3); }
+.app-state { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--x-space-2); font: var(--type-status); color: var(--text-2); }
+.app-state-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* The list of agents: rows of the width of the page, each with four parts beside each other or below each other. */
+/* A name of 80 letters without a space has to break too. */
+.app-agents { container: agents / inline-size; min-height: 100%; overflow-wrap: anywhere; }
+.app-groups { gap: var(--x-space-6); }
+.app-group { display: flex; align-items: center; gap: var(--x-space-2); margin: 0; font: var(--type-heading); color: var(--text-1); }
+.app-rows { border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--bg-1); overflow: hidden; }
+.app-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--x-space-2) var(--x-space-4); align-items: center; padding: var(--x-space-3) var(--x-space-4); }
+.app-row + .app-row { border-top: 1px solid var(--line); }
+.app-row-title { font: var(--type-body); font-weight: 600; color: var(--text-1); }
+.app-row-state, .app-row-account { grid-column: 1 / -1; }
+.app-row-detail { font: var(--type-body); color: var(--text-1); -webkit-line-clamp: 2; }
+.app-row-account { flex-direction: row; flex-wrap: wrap; gap: var(--x-space-1) var(--x-space-3); font: var(--type-status); color: var(--text-2); }
+.app-row-actions { grid-column: 2; grid-row: 1; display: flex; align-items: center; justify-content: flex-end; gap: var(--x-space-2); }
+[data-state="needs"] > .app-rows { border-color: var(--warn); background: linear-gradient(var(--warn-bg), var(--warn-bg)) var(--bg-1); }
+[data-state="needs"] .app-row + .app-row { border-top-color: var(--warn); }
+@container agents (width >= 48rem) {
+  .app-row { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) 9.5rem 11rem; }
+  .app-row-state, .app-row-account { grid-column: auto; }
+  .app-row-actions { grid-column: auto; grid-row: auto; }
+  .app-row-account { flex-direction: column; }
+}
+
+/* The board: five columns that share the width, or one below the other. Nothing is dragged. */
+.app-filter { display: flex; }
+.app-board .x-board { flex-direction: column; height: auto; padding-bottom: 0; overflow: visible; }
+.app-board .x-board-col { flex: none; min-width: 0; max-width: none; }
+.app-board .x-board-col-body { overflow: visible; }
+.app-column-empty { padding: var(--x-space-1); }
+@container agents (width >= 56rem) {
+  .app-board .x-board { flex-direction: row; gap: var(--x-space-2); min-height: 24rem; }
+  .app-board .x-board-col { flex: 1 1 0; }
+}
+.app-card { display: flex; flex-direction: column; gap: var(--x-space-2); }
+.app-card-report, .app-card-message { display: flex; flex-direction: column; gap: var(--x-space-1); }
+.app-card-message[data-trouble] { padding: var(--x-space-2); border-radius: var(--radius-s); background: var(--danger-bg); color: var(--text-1); }
+.app-card-buttons { display: flex; flex-wrap: wrap; gap: var(--x-space-2); }
+.app-messages { display: flex; flex-direction: column; gap: var(--x-space-3); margin: 0; padding: 0; list-style: none; }
+
+/* One agent: the terminal beside the messages and tasks, each as high as the window, or all below each other. */
+.app-agent { display: flex; flex-direction: column; gap: var(--x-space-4); }
+.app-agent > .x-page-header { margin-bottom: 0; }
+.app-facts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-1) var(--x-space-4); font: var(--type-status); }
+.app-agent-panes, .app-agent-side { display: flex; flex-direction: column; gap: var(--x-space-4); min-width: 0; }
+.app-agent-side > * { flex: none; }
+.app-agent-terminal { min-width: 0; }
+.app-agent .app-term-host { height: 55dvh; }
+.app-message .x-composer { border-top: 0; background: transparent; }
+.app-part > .app-message .x-composer { padding-inline: 0; }
+.app-part > .app-message .app-message-error { padding-inline: 0; }
+.app-message-error, .app-message-hint { margin: 0; padding: 0 var(--x-space-4) var(--x-space-3); }
+@container agents (width >= 56rem) {
+  .app-agent { height: calc(100dvh - var(--h-header) - 2 * var(--x-space-6)); min-height: 32rem; }
+  .app-agent-panes { flex: 1; flex-direction: row; min-height: 0; }
+  .app-agent-terminal { flex: 1; }
+  .app-agent-terminal .app-term { height: 100%; }
+  .app-agent .app-term-host { flex: 1; height: auto; min-height: 0; }
+  .app-agent-side { flex: none; width: 21rem; overflow-y: auto; }
+}
