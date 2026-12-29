@@ -10,8 +10,8 @@ import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import { gitBash } from '../git-bash';
 import { variables } from '../names';
 import { canCaptureClaudeQuota, clearClaudeQuota, readClaudeQuota, type AccountUsage } from '../account-usage';
-import { holdSlot, quotaCaptureLimit, quotaSettingsFile, reserveCapture } from '../quota-slots';
-import { terminalLaunch, type LaunchAction } from '../terminal-launch';
+import { holdSlot, quotaCaptureLimit, quotaSettingsFile, reserveCapture, type Capture } from '../quota-slots';
+import { terminalLaunch, type LaunchAction, type LaunchInput } from '../terminal-launch';
 import {
   findTerminalExecutable, LinkError, terminalProfileId, terminalProviderIds, terminalProviders, TerminalProfiles, validTerminalProfileName,
   type TerminalProfile, type TerminalProvider
@@ -69,6 +69,15 @@ export interface DaemonAccountsOptions {
   statMs?: number;
   /** Reads a path's type (tests give one that never answers). */
   stat?: (path: string) => Promise<{ isDirectory(): boolean }>;
+}
+
+/** What a terminal is opened with, once the caller has looked at the folder and at the trust. */
+export interface AccountLaunch {
+  action: LaunchAction;
+  cwd: string;
+  trusted: boolean;
+  /** What an agent adds to the start. `capture` is there when its terminal reads the quota; the slot goes back when this throws. */
+  extras?: (capture: Capture | undefined) => Promise<Pick<LaunchInput, 'name' | 'settingsFile' | 'args' | 'env' | 'session'>>;
 }
 
 const accountPattern = /^(claude|codex|gemini):([a-f0-9-]{36})$/;
@@ -130,11 +139,15 @@ export class DaemonAccounts {
     if (typeof action !== 'string' || !(actions as readonly string[]).includes(action)) throw new AccountsError(400, `action must be one of ${actions.join(', ')}.`);
     const launchAction = action as LaunchAction;
     const cwd = await this.folder(body.cwd, launchAction);
+    return this.launch(profile, { action: launchAction, cwd, trusted: isTrusted(this.options.dataFolder, cwd) });
+  }
+
+  /** Opens the CLI of an account: the program, the quota slot and the environment, for the Accounts page and for the agents. */
+  async launch(profile: TerminalProfile, { action: launchAction, cwd, trusted, extras }: AccountLaunch): Promise<{ terminal: PublicTerminalInfo; capture: boolean }> {
     const terminals = this.options.terminals;
     if (!terminals) throw new AccountsError(503, 'This daemon runs without terminals.');
 
     const { provider } = profile;
-    const trusted = isTrusted(this.options.dataFolder, cwd);
     if (launchAction === 'bypass' && !trusted) throw new AccountsError(403, 'Trust this folder before opening a bypass session.');
     const { settings } = this.options;
     const setting = executableKey(provider), preferred = String(settings.get(setting) ?? '').trim();
@@ -167,7 +180,7 @@ export class DaemonAccounts {
         slot, hook: join(this.options.mediaFolder, 'claude-quota.cjs'), node: process.execPath, folder: profile.folder,
         settingsFile: join(this.options.mediaFolder, quotaSettingsFile(process.platform, gitBash(process.env)))
       } : undefined;
-      const launch = terminalLaunch({ profile, action: launchAction, platform: process.platform, systemRoot: process.env.SystemRoot, cli, capture, cwd });
+      const launch = terminalLaunch({ profile, action: launchAction, platform: process.platform, systemRoot: process.env.SystemRoot, cli, capture, cwd, ...await extras?.(capture) });
       void this.profiles.touch(profile);
       return terminals.open({ ...launch });
     });
@@ -209,7 +222,8 @@ export class DaemonAccounts {
     return answer;
   }
 
-  private async find(account: unknown): Promise<TerminalProfile> {
+  /** The account with this id; throws when there is none. */
+  async find(account: unknown): Promise<TerminalProfile> {
     const match = typeof account === 'string' ? accountPattern.exec(account) : null;
     if (!match) throw new AccountsError(400, 'account must be an id from the accounts list, such as claude:<uuid>.');
     const profile = (await this.profiles.list(match[1] as TerminalProvider)).find(candidate => basename(candidate.folder) === match[2]);

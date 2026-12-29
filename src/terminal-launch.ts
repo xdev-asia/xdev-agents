@@ -29,6 +29,8 @@ export interface LaunchInput {
   settingsFile?: string;
   /** More arguments, after `--settings`. */
   args?: readonly string[];
+  /** More variables; one of the same name wins over those of the account. */
+  env?: Readonly<Record<string, string | null>>;
   /** The arguments of `sessionArguments` and an id for the terminal, for one that is remembered. */
   session?: { args: readonly string[]; terminalId: string };
   /** The folder the terminal starts in. */
@@ -51,6 +53,7 @@ export function terminalLaunch(input: LaunchInput): TerminalLaunchOptions {
   const args = terminalArguments(provider, action, profile.linked);
   const env = { ...terminalProfileEnv(profile), [variables.account]: terminalProfileId(profile) };
   if (input.capture) Object.assign(env, captureEnvironment(input.capture, signIn, platform));
+  Object.assign(env, input.env);
   const settingsFile = input.settingsFile ?? input.capture?.settingsFile;
   if (!signIn && settingsFile) args.push('--settings', settingsFile);
   if (input.args) args.push(...input.args);

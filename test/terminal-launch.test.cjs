@@ -48,6 +48,8 @@ describe('terminalLaunch', () => {
     assert.deepEqual(launch('codex', { action: 'bypass', session: { args: ['resume', '--last'], terminalId: 't2' } }).shellArgs,
       [...codexStore, '--dangerously-bypass-approvals-and-sandbox', 'resume', '--last']);
     assert.deepEqual(launch('claude', { capture, settingsFile: '/data/own.json' }).shellArgs, ['--settings', '/data/own.json'], 'one settings file, the given one');
+    const more = launch('claude', { capture, env: { MORE: '1', XDEV_AGENTS_NODE: '/other/node' } }).env;
+    assert.deepEqual([more.MORE, more.XDEV_AGENTS_NODE, more.XDEV_AGENTS_QUOTA_SLOT], ['1', '/other/node', 's1'], 'more variables, which win');
   });
 
   test('a Claude sign-in runs the script that checks it; with a slot, the CLI it opens gets the settings', () => {
