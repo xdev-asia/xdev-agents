@@ -7,3 +7,12 @@ build/
 .accounts
 .env*
 .claude/settings.local.json
+
+# Sign-ins and secrets
+.npmrc
+.credentials.json
+auth.json
+*.pem
+*.key
+*.p12
+*.pfx
