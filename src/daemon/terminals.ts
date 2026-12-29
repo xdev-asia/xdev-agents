@@ -41,6 +41,9 @@ export interface TerminalRecord {
   opened: string;
 }
 
+/** A record as the page sees it: the arguments name the session of an agent and the file with the token of its tools. */
+export type PublicTerminalRecord = Omit<TerminalRecord, 'shellArgs'>;
+
 /** A refusal with the HTTP status the API answers with. */
 export class TerminalsError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -160,9 +163,9 @@ export class DaemonTerminals {
     return this.terminals?.envOf(terminal);
   }
 
-  async list(): Promise<{ terminals: PublicTerminalInfo[]; records: TerminalRecord[] }> {
+  async list(): Promise<{ terminals: PublicTerminalInfo[]; records: PublicTerminalRecord[] }> {
     const { terminals } = await this.request('list', {});
-    return { terminals: terminals.map(publicInfo), records: [...this.records] };
+    return { terminals: terminals.map(publicInfo), records: this.records.map(({ shellArgs: _shellArgs, ...rest }) => rest) };
   }
 
   async open(body: Record<string, unknown>): Promise<PublicTerminalInfo> {

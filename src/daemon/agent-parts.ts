@@ -1,0 +1,129 @@
+/**
+ * Puts the parts of the agents together: each of them knows the others only as the interfaces of agent-types.ts. What one part tells goes
+ * to the others in a fixed order: the sender first, which knows whether a message arrived, then the agents, then the tasks, which decide
+ * by both what comes next.
+ */
+import { join } from 'node:path';
+import type { DaemonAccounts } from './accounts';
+import { AgentEventFiles } from './agent-events';
+import { promptHash } from './agent-prompt';
+import { AgentSender } from './agent-send';
+import { agentEnvironment, writeAgentSettings } from './agent-settings';
+import { AgentTasks } from './agent-tasks';
+import { LoopbackTools } from './agent-tools';
+import { AgentsError, type AgentsEvent, type Observed, type TasksEvent } from './agent-types';
+import { DaemonAgents } from './agents';
+import type { DaemonProjects } from './projects';
+import type { DaemonTerminals } from './terminals';
+import { GitWorktrees } from './worktrees';
+
+export interface AgentPartsOptions {
+  dataFolder: string;
+  mediaFolder: string;
+  version: string;
+  accounts: DaemonAccounts;
+  projects: DaemonProjects;
+  /** Undefined for a daemon without a pty host: agents are kept then, but none starts. */
+  terminals?: DaemonTerminals;
+  /** What the page hears. */
+  tell(event: AgentsEvent | TasksEvent): void;
+  log(line: string): void;
+  now?: () => number;
+}
+
+export class AgentParts {
+  readonly agents: DaemonAgents;
+  readonly tasks: AgentTasks;
+  readonly sender: AgentSender;
+  readonly tools: LoopbackTools;
+  readonly events: AgentEventFiles;
+  private tasksStarted = false;
+  private settling: Promise<void> = Promise.resolve();
+
+  constructor(private readonly options: AgentPartsOptions) {
+    const { dataFolder, mediaFolder, version, accounts, projects, terminals, tell, log, now } = options;
+    const events = this.events = new AgentEventFiles({ dataFolder, log, now });
+    const sender = this.sender = new AgentSender({
+      write: (agent, data) => {
+        const terminal = this.agents.find(agent)?.terminal;
+        return terminal && terminals ? terminals.write(terminal, data) : Promise.reject(new AgentsError(409, 'The agent does not run.'));
+      },
+      events, hash: promptHash, reportsTyping: () => terminals?.reportsTyping ?? false, log, now
+    });
+    const tools = this.tools = new LoopbackTools({
+      dataFolder, version, log, now, agents: { find: id => this.agents.find(id), all: project => this.agents.all(project), list: () => this.agents.list() },
+      // Called when an agent calls a tool, long after all parts are there.
+      get tasks() { return parts.tasks; }
+    });
+    const parts = this;
+    const agents = this.agents = new DaemonAgents({
+      dataFolder, accounts, projects, terminals, worktrees: new GitWorktrees({ dataFolder }), events, tools, sender, log, now,
+      launchFiles: (agent, capture) => ({
+        settingsFile: writeAgentSettings({ dataFolder, mediaFolder, quota: !!capture }),
+        env: agentEnvironment({ hook: join(mediaFolder, 'agent-event.cjs'), node: process.execPath, file: events.file(agent.id) })
+      })
+    });
+    const tasks = this.tasks = new AgentTasks({ dataFolder, agents, sender, knownProject: path => projects.known(path), log, now });
+
+    events.onEvent = (agent, event, observed) => {
+      sender.event(agent, event);
+      agents.seen(agent, event, observed);
+      tasks.event(agent, event, observed);
+    };
+    events.onState = (agent, observed) => {
+      const { state } = agents.status(agent);
+      sender.state(agent, state);
+      tasks.state(agent, { ...observed, state });
+      agents.changed(agent);
+    };
+    sender.onMessage = (agent, message, state) => tasks.message(agent, message, state);
+    sender.onHold = agent => agents.changed(agent);
+    agents.onChange = event => {
+      if (event.type === 'agent.removed') tasks.agentRemoved(event.agent);
+      tell(event);
+    };
+    tasks.onChange = tell;
+    if (!terminals) return;
+    terminals.onTyped = (terminal, input) => {
+      const agent = agents.inTerminal(terminal);
+      if (agent) sender.typed(agent, input);
+    };
+    terminals.onHost = () => {
+      sender.hostChanged();
+      if (terminals.port) void this.connected();
+    };
+  }
+
+  /** Before the terminals start: an agent that is started needs the address of the tools. Without them agents still run. */
+  async start(): Promise<void> {
+    await this.tools.start().catch((error: unknown) => this.options.log(`tools: not available: ${error instanceof Error ? error.message : String(error)}`));
+    if (!this.options.terminals) this.startTasks();
+  }
+
+  /** The connection to the pty host is there: compares the agents with the terminals that run, and the first time lets the tasks go on. */
+  connected(): Promise<void> {
+    return this.settling = this.settling.then(async () => {
+      try {
+        await this.agents.connected();
+      } catch (error) {
+        this.options.log(`agents: ${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+      this.startTasks();
+    });
+  }
+
+  /** The agents go on in the pty host, and their hooks go on writing. */
+  async dispose(): Promise<void> {
+    this.agents.dispose();
+    this.sender.dispose();
+    this.events.dispose();
+    await this.tools.dispose();
+  }
+
+  private startTasks(): void {
+    if (this.tasksStarted) return;
+    this.tasksStarted = true;
+    this.tasks.start((agent): Observed => ({ ...this.events.observed(agent), state: this.agents.status(agent).state }));
+  }
+}

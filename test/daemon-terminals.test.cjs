@@ -157,8 +157,9 @@ describe('the terminals API', () => {
       assert.deepEqual(listed.json.terminals.map(t => t.id), [id]);
       assert.equal('env' in listed.json.terminals[0], false, 'the list carries no environment');
       assert.deepEqual(listed.json.records.map(r => r.id), [id], 'the terminal has a record');
+      assert.equal('shellArgs' in listed.json.records[0], false, 'the arguments can name a file with a token');
       assertPrivate(join(data, 'state', 'terminals.json'));
-      assert.deepEqual(readdirSync(join(data, 'state')), ['terminals.json'], 'no temporary file is left');
+      assert.deepEqual(readdirSync(join(data, 'state')).sort(), ['agent-tools.json', 'terminals.json'], 'no temporary file is left');
 
       const ticket = await page.ticket(id);
       assert.equal(ticket.status, 200, ticket.text);

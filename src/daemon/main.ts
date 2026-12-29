@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSy
 import { join } from 'node:path';
 import { appName, defaultPort, defaultTerminalPort } from '../names';
 import { DaemonAccounts } from './accounts';
+import { AgentParts } from './agent-parts';
 import { loadOrCreateKey, redact, Sessions, sessionsFile } from './auth';
 import { logCrashes } from './crash-log';
 import { createDaemonServer, type DaemonServer } from './http';
@@ -39,6 +40,8 @@ export interface RunningDaemon {
   accounts: DaemonAccounts;
   /** The projects of the page and their trust (`projects.json`, `trust.json`). */
   projects: DaemonProjects;
+  /** The agents with their tasks. */
+  parts: AgentParts;
   /** Resolves when the daemon has stopped, by `stop()` or by `/local/stop`. */
   stopped: Promise<void>;
   stop(): Promise<void>;
@@ -163,6 +166,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   const log = (line: string) => (options.log ?? (text => process.stderr.write(`${text}\n`)))(redact(line));
   let server: DaemonServer | undefined;
   let terminals: DaemonTerminals | undefined;
+  let parts: AgentParts | undefined;
   try {
     const key = loadOrCreateKey(data);
     const sessions = new Sessions(join(data, sessionsFile), { log, ...(options.now ? { now: options.now } : {}) });
@@ -177,6 +181,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     const stopped = new Promise<void>(resolve => { finish = resolve; });
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= (async () => {
+      await parts?.dispose();
       // The control connection closes; the pty host and its terminals keep running.
       await terminals?.dispose();
       await server!.close();
@@ -189,15 +194,21 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     const mediaFolder = options.mediaFolder ?? join(__dirname, '..', '..', 'media');
     const projects = new DaemonProjects({ dataFolder: data });
     const accounts = new DaemonAccounts({ dataFolder: data, mediaFolder, settings, terminals });
+    const made = parts = new AgentParts({
+      dataFolder: data, mediaFolder, version, accounts, projects, terminals, log, now: options.now, tell: event => server?.sockets.broadcast('events', event)
+    });
     const context = {
-      port: 0, key, version, sessions, log, terminals, accounts, projects, settings,
+      port: 0, key, version, sessions, log, terminals, accounts, projects, settings, agents: parts.agents, tasks: parts.tasks, sender: parts.sender,
       stop: () => { void stop(); },
       ...(options.now ? { now: options.now } : {}),
       ...(options.sessionSweepMs ? { sessionSweepMs: options.sessionSweepMs } : {}),
     };
     server = createDaemonServer(context);
     const sockets = server.sockets;
-    if (terminals) terminals.onEvent = event => sockets.broadcast('events', event);
+    if (terminals) terminals.onEvent = event => {
+      sockets.broadcast('events', event);
+      made.agents.terminalEvent(event);
+    };
     const preferred = options.port ?? defaultPort;
     let port: number;
     try {
@@ -211,11 +222,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     const info: DaemonInfo = { pid: process.pid, port, version, startedAt: new Date().toISOString() };
     writeFileSync(join(data, daemonFile), JSON.stringify(info, null, 2));
     log(`daemon: listening on http://127.0.0.1:${port}`);
+    await parts.start();
     // The pty host needs the daemon's port: it accepts terminal streams only from the page's origin.
     // A daemon whose pty host cannot start still serves its page; the terminals API answers 503 and tries again.
-    await terminals?.start(port).catch((error: unknown) => log(`terminals: ${error instanceof Error ? error.message : String(error)}`));
-    return { port, server, terminals, settings, accounts, projects, stopped, stop };
+    await terminals?.start(port).then(() => made.connected(), (error: unknown) => log(`terminals: ${error instanceof Error ? error.message : String(error)}`));
+    return { port, server, terminals, settings, accounts, projects, parts, stopped, stop };
   } catch (error) {
+    await parts?.dispose().catch(() => undefined);
     await terminals?.dispose().catch(() => undefined);
     await server?.close().catch(() => undefined);
     unlock(data);

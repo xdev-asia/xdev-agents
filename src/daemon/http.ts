@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { appName, commandName } from '../names';
 import { AccountsError, type DaemonAccounts } from './accounts';
 import { AgentsError, type AgentsApi, type MessageSender, type TasksApi } from './agent-types';
+import type { DaemonAgents } from './agents';
 import { Challenges, FailureLimit, isToken, OneTimeCodes, proof, redact, sameProof, type Sessions } from './auth';
 import { ProjectsError, type DaemonProjects } from './projects';
 import { SettingsError, type DaemonSettings } from './settings';
@@ -43,7 +44,7 @@ export interface DaemonContext {
   /** The daemon's settings (settings.ts); without it the settings routes answer 503. */
   settings?: DaemonSettings;
   /** The agents and their tasks; without them their routes answer 503. */
-  agents?: AgentsApi;
+  agents?: AgentsApi & Partial<Pick<DaemonAgents, 'whileAccountGoes' | 'accountChanged'>>;
   tasks?: TasksApi;
   sender?: Pick<MessageSender, 'sendNow'>;
   /** Called by `/local/stop`. */
@@ -334,11 +335,15 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
     },
     {
       method: 'POST', path: '/api/accounts/rename', access: 'session',
-      async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await accounts(a => a.rename(body))); },
+      async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await accounts(a => a.rename(body))); context.agents?.accountChanged?.(String(body.account)); },
     },
     {
       method: 'POST', path: '/api/accounts/remove', access: 'session',
-      async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await accounts(a => a.remove(body))); },
+      async handle(q, r) {
+        const body = await readJson(q, 4096), remove = () => accounts(a => a.remove(body));
+        // No agent of the account may start while it goes.
+        json(r, 200, await (context.agents?.whileAccountGoes?.(body.account, remove) ?? remove()));
+      },
     },
     {
       method: 'POST', path: '/api/accounts/open', access: 'session',

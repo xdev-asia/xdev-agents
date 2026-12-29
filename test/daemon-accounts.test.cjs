@@ -115,6 +115,8 @@ async function start({ perAccount } = {}) {
   const profiles = new TerminalProfiles(data);
   return {
     data, work, page, daemon, settings, trust, profiles,
+    /** The records with the arguments, which the API leaves out. */
+    records: () => JSON.parse(readFileSync(join(data, 'state', 'terminals.json'), 'utf8')).terminals,
     async stop() {
       await daemon.stop();
       endPtyHost(data);
@@ -326,13 +328,13 @@ describe('the Accounts API', () => {
       const bypass = await t.page.open({ account, action: 'bypass', cwd: t.work });
       assert.equal(bypass.status, 200, bypass.text);
       assert.equal(bypass.json.terminal.name, 'Claude Code · Bypass · Work');
-      const bypassRecord = (await t.page.terminals()).json.records.find(r => r.id === bypass.json.terminal.id);
+      const bypassRecord = t.records().find(r => r.id === bypass.json.terminal.id);
       assert.match(bypassRecord.shellArgs.join(' '), /--dangerously-skip-permissions/);
 
       const signInTerminal = await t.page.open({ account: codex, action: 'signIn', cwd: t.work });
       assert.equal(signInTerminal.status, 200, signInTerminal.text);
       assert.equal(t.daemon.terminals.envOf(signInTerminal.json.terminal.id).CODEX_HOME, codexProfile.configDir);
-      const signInRecord = (await t.page.terminals()).json.records.find(r => r.id === signInTerminal.json.terminal.id);
+      const signInRecord = t.records().find(r => r.id === signInTerminal.json.terminal.id);
       assert.match(signInRecord.shellArgs.join(' '), /login/);
       assert.equal(signInTerminal.json.capture, false, 'Codex has no quota status line');
       assert.ok((await t.profiles.list('claude'))[0].lastUsedAt, 'the account records when it was opened');
@@ -354,7 +356,7 @@ describe('the Accounts API', () => {
         assert.equal(opened.status, 200, opened.text);
         opens.push(opened.json);
       }
-      const records = (await t.page.terminals()).json.records;
+      const records = t.records();
       const args = open => records.find(r => r.id === open.terminal.id).shellArgs.join(' ');
       const slot = open => t.daemon.terminals.envOf(open.terminal.id).XDEV_AGENTS_QUOTA_SLOT;
       assert.deepEqual(opens.map(o => o.capture), [true, true, false]);

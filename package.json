@@ -18,7 +18,7 @@
     "build": "node scripts/build.cjs",
     "types": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json",
     "test": "npm run types && npm run build && node --test \"test/*.test.cjs\"",
-    "test:web": "npm run build && node e2e/run-web.cjs",
+    "test:web": "npm run build && node e2e/run-web.cjs && node e2e/run-agents-web.cjs && node e2e/run-app-web.cjs",
     "pack:npm": "npm run build && node scripts/pack-npm.cjs --pack",
     "desktop": "npm --prefix desktop start",
     "desktop:build": "npm --prefix desktop run build"
