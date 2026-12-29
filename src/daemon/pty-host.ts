@@ -13,9 +13,9 @@ import { loadNodePty } from './node-pty';
 import { QuotaSlots, slotOf, terminalClosed, terminalOpened, type LiveTerminal } from '../quota-slots';
 import {
   activityIntervalMs, budgetCuts, ByteLog, challenge, checkTicket, controlPath, controlSubprotocol, cutFrames, fromBase64, frameIntervalMs,
-  halvedScrollback, maxPasteBytes, mirrorPauseBytes, mirrorResumeBytes, mirrorSafeLength, NonceBook, proof, ptyProtocolVersion, ptySettings,
+  halvedScrollback, hostFeatures, maxPasteBytes, mirrorPauseBytes, mirrorResumeBytes, mirrorSafeLength, NonceBook, proof, ptyProtocolVersion, ptySettings,
   residentCheckMs, residentLimitBytes, sameBytes, sendHighWater, sendLowWater, streamRequestCheck, streamSubprotocol, terminalEnvironment,
-  terminalPathPrefix, ticketFromProtocols, ticketKey, type PtySettings, type TerminalExitReason, type TicketClaims
+  terminalPathPrefix, ticketFromProtocols, ticketKey, typedByPerson, typedIntervalMs, type PtySettings, type TerminalExitReason, type TicketClaims
 } from './pty-protocol';
 
 /** The part of node-pty's `IPty` the host uses. Tests give a stand-in. */
@@ -170,6 +170,17 @@ export interface TerminalInfo {
   exited?: { code?: number };
   tabs: number;
   scrollback: number;
+  /** A daemon that starts later learns from it what it was not told. */
+  input?: TerminalInput;
+}
+
+/**
+ * The last thing that was put in and may still stand in an input field: a key of a person, or text of the daemon without an Enter after
+ * it. `open`: it was not an Enter, so something may stand there also when the prompt before it was sent.
+ */
+export interface TerminalInput {
+  at: number;
+  open: boolean;
 }
 
 export interface ClosedInfo {
@@ -217,6 +228,10 @@ interface Hosted {
   rows: number;
   shownAt: number;
   lastActivity: number;
+  input?: TerminalInput;
+  /** A person typed and the daemon was not told yet. */
+  typedUntold: boolean;
+  typedToldAt: number;
 }
 
 export interface PtyHostOptions {
@@ -256,7 +271,7 @@ function whole(value: unknown, min: number, max: number): number | undefined {
 }
 
 /**
- * Events: `stopped`. Control events to the daemon: `opened`, `exited`, `closed`, `activity`.
+ * Events: `stopped`. Control events to the daemon: `opened`, `exited`, `closed`, `activity`, `typed`.
  */
 export class PtyHost extends EventEmitter {
   private readonly key: Buffer;
@@ -353,7 +368,8 @@ export class PtyHost extends EventEmitter {
   private info(terminal: Hosted): TerminalInfo {
     return {
       id: terminal.id, name: terminal.name, pid: terminal.pty.pid, cols: terminal.cols, rows: terminal.rows, env: { ...terminal.env },
-      ...(terminal.exited ? { exited: terminal.exited } : {}), tabs: terminal.tabs.size, scrollback: terminal.mirror.scrollback
+      ...(terminal.exited ? { exited: terminal.exited } : {}), tabs: terminal.tabs.size, scrollback: terminal.mirror.scrollback,
+      ...(terminal.input ? { input: terminal.input } : {})
     };
   }
 
@@ -379,7 +395,8 @@ export class PtyHost extends EventEmitter {
     const terminal: Hosted = {
       id, name: typeof request.name === 'string' ? request.name : '', env, pty, mirror: new Mirror(cols, rows, this.settings.scrollbackLines),
       log: new ByteLog(), received: 0, emitted: 0, mirrorWritten: 0, parsed: 0, lastData: 0, paused: false, pauses: 0, resumes: 0,
-      closed: false, keepOnExit: request.keepOnExit === true, tabs: new Set(), cols, rows, shownAt: 0, lastActivity: 0
+      closed: false, keepOnExit: request.keepOnExit === true, tabs: new Set(), cols, rows, shownAt: 0, lastActivity: 0,
+      typedUntold: false, typedToldAt: -Infinity
     };
     this.terminals.set(id, terminal);
     terminalOpened(this.slots, env);
@@ -390,9 +407,15 @@ export class PtyHost extends EventEmitter {
     return info;
   }
 
-  write(id: string, data: string | Buffer): void {
+  /** Input of the daemon. The daemon hears before it of a key it was not told of yet, and at once of the next one. */
+  write(id: string, data: string): void {
     const terminal = this.need(id);
-    if (!terminal.exited) terminal.pty.write(data);
+    if (terminal.exited) throw new Error(`Terminal ${id} has ended.`);
+    if (terminal.typedUntold) this.tellTyped(terminal);
+    terminal.typedToldAt = -Infinity;
+    // An Enter sends all that stands in the field.
+    terminal.input = data === '\r' ? undefined : { at: this.now(), open: true };
+    terminal.pty.write(data);
   }
 
   resize(id: string, cols: number, rows: number): void {
@@ -493,6 +516,19 @@ export class PtyHost extends EventEmitter {
     }
   }
 
+  /** A key of a person: told at once, then at most once a second, the last one too. */
+  private typed(terminal: Hosted, bytes: Buffer): void {
+    terminal.input = { at: this.now(), open: bytes[bytes.length - 1] !== 0x0d };
+    terminal.typedUntold = true;
+    if (terminal.input.at - terminal.typedToldAt >= typedIntervalMs) this.tellTyped(terminal);
+  }
+
+  private tellTyped(terminal: Hosted): void {
+    terminal.typedUntold = false;
+    terminal.typedToldAt = this.now();
+    this.event({ event: 'typed', terminal: terminal.id, ...terminal.input });
+  }
+
   private exited(terminal: Hosted, code: number): void {
     if (terminal.closed) return;
     this.flush(terminal);
@@ -530,6 +566,7 @@ export class PtyHost extends EventEmitter {
   private tick(): void {
     for (const terminal of this.terminals.values()) {
       this.flush(terminal);
+      if (terminal.typedUntold && this.now() - terminal.typedToldAt >= typedIntervalMs) this.tellTyped(terminal);
       for (const tab of terminal.tabs) {
         if (tab.state === 'dropping' && tab.socket.bufferedAmount < sendLowWater) this.resync(terminal, tab);
       }
@@ -701,7 +738,9 @@ export class PtyHost extends EventEmitter {
         if (tab.size) this.resizeTerminal(terminal, tab.size.cols, tab.size.rows, tab);
       }
       terminal.shownAt = this.now();
-      if (!terminal.exited) terminal.pty.write(bytes);
+      if (terminal.exited) return;
+      if (typedByPerson(bytes)) this.typed(terminal, bytes);
+      terminal.pty.write(bytes);
       return;
     }
     let message: { type?: unknown; cols?: unknown; rows?: unknown };
@@ -762,7 +801,7 @@ export class PtyHost extends EventEmitter {
       session.daemonPort = daemonPort;
       session.state = 'prove';
       socket.send(JSON.stringify({
-        type: 'hello', protocol: ptyProtocolVersion, pid: process.pid, version: this.version,
+        type: 'hello', protocol: ptyProtocolVersion, pid: process.pid, version: this.version, features: hostFeatures,
         challenge: session.hostChallenge.toString('base64'),
         proof: proof(this.key, 'ptyhost', this.hostPort, daemonChallenge, session.hostChallenge).toString('base64')
       }));

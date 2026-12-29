@@ -375,3 +375,112 @@ describe('review findings on the daemon with terminals', () => {
     }
   });
 });
+
+describe('input of the daemon, and what it hears of typing', () => {
+  const { PtyHost } = require('../dist/daemon/pty-host.js');
+  const protocol = require('../dist/daemon/pty-protocol.js');
+  const { DaemonTerminals } = require('../dist/daemon/terminals.js');
+
+  /** A pty host in this process with a pty that only keeps what is written, named by ptyhost.json, so the daemon's side connects to it. */
+  async function hosted(run) {
+    const data = folder();
+    const key = require('node:crypto').randomBytes(32);
+    const writes = [];
+    const host = new PtyHost({
+      key, memoryCheckMs: 0, residentCheckMs: 0,
+      spawn: () => ({ pid: 1, onData() {}, onExit() {}, write: bytes => writes.push(String(bytes)), resize() {}, kill() {}, pause() {}, resume() {} }),
+    });
+    const port = await host.listen(0);
+    writeFileSync(join(data, protocol.ptyHostFile), JSON.stringify({ pid: process.pid, port, protocol: protocol.ptyProtocolVersion }));
+    const calls = [];
+    const daemon = () => {
+      const terminals = new DaemonTerminals({ dataFolder: data, key, log: () => {} });
+      terminals.onEvent = event => calls.push(event.type);
+      terminals.onTyped = (terminal, input) => calls.push(['typed', terminal, input.open]);
+      terminals.onHost = () => calls.push(['host', terminals.reportsTyping]);
+      return terminals;
+    };
+    const made = [];
+    try {
+      await run({ host, writes, calls, start: async () => { const terminals = daemon(); made.push(terminals); await terminals.start(harness.daemonPort); return terminals; } });
+    } finally {
+      for (const terminals of made) await terminals.dispose();
+      await host.stop();
+      remove(data);
+    }
+  }
+
+  test('write types into a terminal, is refused for one that is gone, and waits for no connection', async () => {
+    await hosted(async ({ host, writes, start }) => {
+      const terminals = await start();
+      const { id } = await terminals.open({ shellPath: 'x' });
+      await terminals.write(id, '\x1b[200~text\x1b[201~');
+      assert.deepEqual(writes, ['\x1b[200~text\x1b[201~']);
+      const sent = terminals.write(id, '\r');
+      assert.equal((await terminals.list()).terminals[0].id, id);
+      assert.deepEqual(writes.slice(1), ['\r'], 'written in the order of the calls');
+      await sent;
+      await terminals.close(id);
+      await assert.rejects(terminals.write(id, '\r'), error => error.status === 404);
+      await terminals.dispose();
+      await assert.rejects(terminals.write(id, '\r'), error => error.status === 503);
+      assert.equal(writes.length, 2);
+      assert.equal(host.list().length, 0);
+    });
+  });
+
+  test('typing is told to the daemon and not to the page; a later daemon hears of what may stand unsent before it hears of the connection', async () => {
+    await hosted(async ({ writes, calls, start }) => {
+      const first = await start();
+      assert.deepEqual(calls.splice(0), [['host', true]]);
+      const { id } = await first.open({ shellPath: 'x' });
+      const other = (await first.open({ shellPath: 'x' })).id;
+      const ticket = await first.ticket(id, 'tab', 'session');
+      const tab = await attach(ticket.port, id, ticket.ticket, harness.daemonPort);
+      calls.length = 0;
+      tab.input('\x1b[I');
+      tab.input('hi');
+      await waitUntil(() => calls.length, 5_000, 'typed');
+      assert.deepEqual(calls.splice(0), [['typed', id, true]]);
+      assert.equal('input' in (await first.list()).terminals[0], false, 'the page does not get it');
+      await first.dispose();
+      const second = await start();
+      assert.deepEqual(calls.splice(0), [['typed', id, true], ['host', true]], `not of ${other}, where nobody typed`);
+      assert.equal(writes.join(''), '\x1b[Ihi');
+      await second.dispose();
+      assert.equal(second.reportsTyping, false, 'not without a connection');
+    });
+  });
+
+  test('a running pty host of an older version is used, and the daemon knows that it does not report typing', async () => {
+    const features = protocol.hostFeatures;
+    // What the hello of the version before had: no list of features.
+    protocol.hostFeatures = undefined;
+    try {
+      await hosted(async ({ calls, start }) => {
+        const terminals = await start();
+        assert.equal(terminals.reportsTyping, false);
+        assert.deepEqual(calls, [['host', false]]);
+        const { id } = await terminals.open({ shellPath: 'x' });
+        await terminals.write(id, 'x');
+      });
+    } finally {
+      protocol.hostFeatures = features;
+    }
+  });
+
+  test('no route of the page writes into a terminal', { timeout: 60_000 }, async () => {
+    const data = folder();
+    const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
+    try {
+      const { secret } = await signIn(daemon.port, readFileSync(join(data, 'daemon.key')));
+      const headers = { Origin: `http://127.0.0.1:${daemon.port}`, Authorization: `Bearer ${secret}` };
+      for (const path of ['/api/terminals/write', '/api/terminals/typed']) {
+        assert.equal((await call(daemon.port, path, { method: 'POST', headers, body: { terminal: 'x', data: '\r' } })).status, 404, path);
+      }
+    } finally {
+      await daemon.stop();
+      remove(data);
+    }
+  });
+});

@@ -80,6 +80,29 @@ test('a paste loses ESC [ 2 0 1 ~ and a paste over 1 MB is refused', () => {
   assert.match(refused.reason, /1 MB/);
 });
 
+test('the answers xterm.js gives by itself do not count as typing: each query, asked of the real parser', async () => {
+  const { Terminal } = require('@xterm/headless');
+  const terminal = new Terminal({ cols: 80, rows: 24, allowProposedApi: true, windowOptions: { getWinSizeChars: true } });
+  const answers = [];
+  terminal.onData(data => answers.push(Buffer.from(data, 'utf8')));
+  const queries = ['\x1b[5n', '\x1b[6n', '\x1b[?6n', '\x1b[c', '\x1b[>c', '\x1b[?2004$p', '\x1b[4$p', '\x1b[?9999$p', '\x1b[18t', '\x1bP$qr\x1b\\', '\x1bP$qm\x1b\\', '\x1bP$q"p\x1b\\', '\x1bP$qx\x1b\\'];
+  for (const query of queries) await new Promise(resolve => terminal.write(query, resolve));
+  terminal.dispose();
+  assert.equal(answers.length, queries.length, 'each query was answered');
+  for (const answer of answers) assert.equal(p.typedByPerson(answer), false, JSON.stringify(String(answer)));
+  assert.equal(p.typedByPerson(Buffer.concat(answers)), false, 'several in one message');
+});
+
+test('focus, mouse, and colour reports of a browser do not count as typing; keys, pastes, and a report with a key behind it do', () => {
+  const reports = ['', '\x1b[I', '\x1b[O', '\x1b[<0;10;5M', '\x1b[<0;10;5m', '\x1b[<65;120;40M', '\x1b[M !!', '\x1b[M\xff\xff\xff', '\x1b[4;600;800t', '\x1b[6;17;8t',
+    '\x1b]10;rgb:ffff/ffff/ffff\x1b\\', '\x1b]11;rgb:0b0b/0e0e/1414\x1b\\', '\x1b]12;rgb:0000/0000/0000\x1b\\', '\x1b]4;1;rgb:cdcd/0000/0000\x1b\\'];
+  for (const text of reports) assert.equal(p.typedByPerson(Buffer.from(text, 'latin1')), false, JSON.stringify(text));
+  const keys = ['a', '1', 'y', ' ', '\r', '\n', '\t', '\x1b', '\x7f', '\x03', '\x15', '\x1b[A', '\x1b[B', '\x1bOA', '\x1b[Z', '\x1b[3~', '\x1b\r', '\x1b[1;5D', 'ắ', '\x1b[200~text\x1b[201~',
+    '\x1b[Ia', 'a\x1b[I', '\x1b[12;5R\r', '\x1b[', '\x1b]11;rgb:', '\x1b[200~\x1b[I\x1b[201~'];
+  for (const text of keys) assert.equal(p.typedByPerson(Buffer.from(text, 'utf8')), true, JSON.stringify(text));
+  assert.equal(p.typedByPerson(Buffer.from('\x1b[I'.repeat(300_000))), true, 'no report is that long');
+});
+
 test('a null value removes the variable (any case on Windows), a string sets it, TERM is xterm-256color', () => {
   const base = { Path: 'C:\\bin', FOO: '1', KEEP: 'k', TERM: 'dumb' };
   assert.deepEqual(p.terminalEnvironment(base, { PATH: null, foo: 'two' }, 'win32'), { KEEP: 'k', foo: 'two', TERM: 'xterm-256color' });

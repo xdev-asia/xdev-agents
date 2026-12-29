@@ -10,7 +10,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { emitter } from '../emitter';
-import type { ClosedInfo, OpenRequest, TerminalInfo } from './pty-host';
+import type { ClosedInfo, OpenRequest, TerminalInfo, TerminalInput } from './pty-host';
 import {
   challenge, controlPath, controlSubprotocol, fromBase64, mintTicket, proof, ptyHostFile, ptyProtocolVersion, sameBytes, ticketKey,
   type PtySettings, type TerminalClosed, type TerminalEnv, type TerminalExit, type TerminalHandle
@@ -48,7 +48,9 @@ export type PtyControlEvent =
   | { event: 'opened'; terminal: TerminalInfo }
   | { event: 'exited'; terminal: string; code: number }
   | { event: 'closed'; terminal: string; exit: TerminalExit }
-  | { event: 'activity'; terminal: string };
+  | { event: 'activity'; terminal: string }
+  /** A person typed, told at once and then at most once a second, with what is known of the last key. Only with the feature `typed`. */
+  | { event: 'typed'; terminal: string } & TerminalInput;
 
 export interface PtyHostRecord {
   pid: number;
@@ -167,7 +169,11 @@ export class PtyHostClient extends EventEmitter {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
 
-  private constructor(private readonly socket: WebSocket, private readonly tickets: Buffer, readonly pid: number, readonly port: number, readonly version: string) {
+  private constructor(
+    private readonly socket: WebSocket, private readonly tickets: Buffer, readonly pid: number, readonly port: number, readonly version: string,
+    /** `hostFeatures` of the pty host; none for one of a version before them. */
+    readonly features: readonly string[]
+  ) {
     super();
     socket.on('message', data => this.message(String(data)));
     socket.on('close', (code, reason) => {
@@ -188,6 +194,7 @@ export class PtyHostClient extends EventEmitter {
       let theirs: Buffer | undefined;
       let pid = 0;
       let version = '';
+      let features: string[] = [];
       let settled = false;
       const fail = (error: Error) => {
         if (settled) return;
@@ -220,6 +227,7 @@ export class PtyHostClient extends EventEmitter {
           theirs = hostChallenge;
           pid = Number(message.pid);
           version = String(message.version ?? '');
+          if (Array.isArray(message.features)) features = message.features.filter((item): item is string => typeof item === 'string');
           socket.send(JSON.stringify({ type: 'prove', proof: proof(options.key, 'daemon', options.port, hostChallenge, mine).toString('base64') }));
           return;
         }
@@ -230,7 +238,7 @@ export class PtyHostClient extends EventEmitter {
         socket.removeAllListeners('close');
         socket.removeAllListeners('error');
         socket.on('error', () => undefined);
-        resolve(new PtyHostClient(socket, ticketKey(options.key, options.port, mine, theirs), pid, options.port, version));
+        resolve(new PtyHostClient(socket, ticketKey(options.key, options.port, mine, theirs), pid, options.port, version, features));
       });
     });
   }

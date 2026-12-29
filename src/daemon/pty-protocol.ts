@@ -63,6 +63,14 @@ export const residentCheckMs = 10_000;
 /** The repeated halving above `residentLimitBytes` stops here: 100 lines of scrollback per terminal. The screen is never cut. */
 export const halvingFloorLines = 100;
 export const activityIntervalMs = 1_000;
+/** The daemon hears at most this often that a person types in a terminal. */
+export const typedIntervalMs = 1_000;
+
+/**
+ * What a pty host can do that an older one of the same protocol cannot; it says so in its hello. The protocol number stays, because
+ * another one ends the open terminals at an update. `typed`: it tells the daemon that a person typed.
+ */
+export const hostFeatures: readonly string[] = ['typed'];
 
 export const defaultPtySettings = { scrollbackLines: 5_000, terminalMemoryMb: 256, maxTerminals: 32 };
 export type PtySettings = typeof defaultPtySettings;
@@ -193,6 +201,31 @@ export function pasteText(text: string): { ok: true; text: string } | { ok: fals
   const clean = text.split(endOfPaste).join('');
   if (Buffer.byteLength(clean, 'utf8') > maxPasteBytes) return { ok: false, reason: 'A paste over 1 MB is refused.' };
   return { ok: true, text: clean };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Input of a tab that no person typed: xterm.js answers the queries of the program itself, and reports the focus and the mouse.
+// A key of a person that is written like one of them does not count either: Shift+F3 and the other modified F3 look like a cursor position.
+
+const reports = [
+  /\x1b\[[IO]/, // focus in and out
+  /\x1b\[<\d+;\d+;\d+[Mm]/, // the mouse, as SGR
+  /\x1b\[M[\x20-\xff]{3}/, // the mouse, in the old form of three bytes
+  /\x1b\[\??\d+;\d+R/, // cursor position
+  /\x1b\[\??\d+n/, // status
+  /\x1b\[[?>][\d;]+c/, // device attributes
+  /\x1b\[\??\d+;\d\$y/, // state of a mode
+  /\x1b\[[468];\d+;\d+t/, // size of the window, of a cell, and in characters
+  /\x1b\](?:4;\d+|1[012]);rgb:[\da-f/]+\x1b\\/, // colours
+  /\x1bP[01]\$r[^\x1b]*\x1b\\/ // a setting (DECRQSS)
+];
+const onlyReports = new RegExp(`^(?:${reports.map(report => report.source).join('|')})*$`);
+/** Reports are short and come one by one; longer input is a paste. */
+const maxReportBytes = 1_024;
+
+/** Whether input of a tab holds anything but reports of xterm.js. Arrow keys count, also those xterm.js makes of the mouse wheel. */
+export function typedByPerson(bytes: Buffer): boolean {
+  return bytes.length > maxReportBytes || !onlyReports.test(bytes.toString('latin1'));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------

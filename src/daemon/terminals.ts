@@ -13,16 +13,16 @@ import { basename, join } from 'node:path';
 import { variables } from '../names';
 import { writePrivateFile } from './private-file';
 import { ensurePtyHost, PtyTerminals, type PtyControlEvent, type PtyControlRequests, type PtyHostClient } from './pty-client';
-import type { OpenRequest, TerminalInfo } from './pty-host';
+import type { OpenRequest, TerminalInfo, TerminalInput } from './pty-host';
 import type { TerminalClosed, TerminalEnv } from './pty-protocol';
 
 export const terminalRecordsFile = join('state', 'terminals.json');
 
-/** A terminal as the page sees it: without its environment, which can hold tokens. */
-export type PublicTerminalInfo = Omit<TerminalInfo, 'env'>;
+/** A terminal as the page sees it: without its environment, which can hold tokens, and without what only the daemon goes by. */
+export type PublicTerminalInfo = Omit<TerminalInfo, 'env' | 'input'>;
 
 export function publicInfo(info: TerminalInfo): PublicTerminalInfo {
-  const { env: _env, ...rest } = info;
+  const { env: _env, input: _input, ...rest } = info;
   return rest;
 }
 
@@ -102,7 +102,7 @@ export function openRequest(body: Record<string, unknown>): OpenRequest {
 function refusal(error: unknown): TerminalsError {
   if (error instanceof TerminalsError) return error;
   const message = error instanceof Error ? error.message : String(error);
-  return new TerminalsError(/^No terminal /.test(message) ? 404 : 400, message);
+  return new TerminalsError(/^No terminal /.test(message) ? 404 : / has ended\.$/.test(message) ? 409 : 400, message);
 }
 
 export class DaemonTerminals {
@@ -117,6 +117,13 @@ export class DaemonTerminals {
   problem: string | undefined;
   /** Sends a message on the page's `events` channel; the daemon sets it. */
   onEvent: ((event: TerminalsEvent) => void) | undefined;
+  /**
+   * A person typed in a terminal, told at once and then at most once a second, with what is known of the last key. After a connection to
+   * the pty host is made it comes for each terminal in which something may stand that was not sent, also text of an earlier daemon.
+   */
+  onTyped: ((terminal: string, input: TerminalInput) => void) | undefined;
+  /** The connection to the pty host was made (after the calls of `onTyped` for it) or lost: `reportsTyping` may be another now. */
+  onHost: (() => void) | undefined;
 
   constructor(private readonly options: DaemonTerminalsOptions) {
     this.file = join(options.dataFolder, terminalRecordsFile);
@@ -132,6 +139,20 @@ export class DaemonTerminals {
   /** The pty host's port while the daemon holds a control connection to the pty host. */
   get port(): number | undefined {
     return this.client?.connected ? this.client.port : undefined;
+  }
+
+  /** Whether `onTyped` tells everything: false without a connection, and for a pty host of an older version that is still running. */
+  get reportsTyping(): boolean {
+    return !!this.client?.connected && this.client.features.includes('typed');
+  }
+
+  /**
+   * Types into a terminal; for the daemon only, no route leads here. It is written at once or refused, never after a new connection was
+   * made: an Enter that comes later than it was meant can answer a dialog.
+   */
+  async write(terminal: string, data: string): Promise<void> {
+    if (!this.client?.connected) throw new TerminalsError(503, 'The pty host is not connected.');
+    await this.client.request('write', { terminal, data }).catch((error: unknown) => { throw refusal(error); });
   }
 
   /** The environment an open terminal was started with. */
@@ -263,8 +284,11 @@ export class DaemonTerminals {
       if (this.client !== client) return;
       this.client = undefined;
       this.problem = 'the connection to the terminal host closed.';
-      if (!this.disposed) this.options.log('terminals: the control connection to the pty host closed');
+      if (this.disposed) return;
+      this.options.log('terminals: the control connection to the pty host closed');
+      this.onHost?.();
     });
+    let inputs: [string, TerminalInput][] = [];
     try {
       if (this.terminals) await this.terminals.sync(client);
       else {
@@ -272,7 +296,7 @@ export class DaemonTerminals {
         this.terminals.onDidClose(closed => this.closed(closed));
         await this.terminals.sync();
       }
-      await this.reconcile(client);
+      inputs = await this.reconcile(client);
     } catch (error) {
       await client.close().catch(() => undefined);
       this.problem = `The pty host did not list its terminals: ${error instanceof Error ? error.message : String(error)}`;
@@ -284,15 +308,17 @@ export class DaemonTerminals {
     }
     this.client = client;
     this.options.log(`terminals: connected to the pty host on port ${client.port} (process ${client.pid})`);
+    for (const [terminal, input] of inputs) this.onTyped?.(terminal, input);
+    this.onHost?.();
     return client;
   }
 
   /**
    * After a daemon start or a reconnect. A record of this pty host whose terminal it closed meanwhile with `user`, `process`, or
    * `host` is removed; one it closed with `shutdown` stays. A record of a pty host that is gone (another process serves now) is
-   * pruned: its terminal ended with `shutdown` when that pty host stopped.
+   * pruned: its terminal ended with `shutdown` when that pty host stopped. Returns the terminals in which something may stand unsent.
    */
-  private async reconcile(client: PtyHostClient): Promise<void> {
+  private async reconcile(client: PtyHostClient): Promise<[string, TerminalInput][]> {
     const { terminals, closed } = await client.request('list');
     const open = new Set(terminals.map(terminal => terminal.id));
     const before = this.records.length;
@@ -303,12 +329,14 @@ export class DaemonTerminals {
       return !ended || ended.exit.reason === 'shutdown';
     });
     if (this.records.length !== before) this.save();
+    return terminals.flatMap(({ id, input }) => (input ? [[id, input] as [string, TerminalInput]] : []));
   }
 
   private forward(event: PtyControlEvent): void {
     if (event.event === 'opened') this.onEvent?.({ type: 'terminal.opened', terminal: publicInfo(event.terminal) });
     else if (event.event === 'exited') this.onEvent?.({ type: 'terminal.exited', terminal: event.terminal, code: event.code });
     else if (event.event === 'activity') this.onEvent?.({ type: 'terminal.activity', terminal: event.terminal });
+    else if (event.event === 'typed') this.onTyped?.(event.terminal, { at: event.at, open: event.open });
     // `closed` comes from PtyTerminals.onDidClose, which also reports the terminals of a pty host that ended without a word.
   }
 

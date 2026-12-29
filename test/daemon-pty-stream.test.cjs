@@ -425,3 +425,109 @@ test('the quota slots live in the pty host over a synchronous view of its termin
     await h.close();
   }
 });
+
+/** A pty host whose clock only the test moves, one tab, and the `typed` events as `[milliseconds since the start, open]`. */
+async function typing() {
+  // Tickets go by the clock of the computer, so the clock of the host begins there.
+  const start = Date.now();
+  let time = start;
+  const h = await fakeHost({ now: () => time });
+  const typed = [];
+  h.daemon.on('event', event => { if (event.event === 'typed') typed.push([event.at - start, event.open]); });
+  const info = await h.open('x');
+  const tab = await h.tab(info.id);
+  const pty = h.ptys[0];
+  return {
+    h, typed, id: info.id, tab, pty,
+    pass: ms => { time += ms; },
+    /** What the list says that may stand unsent. */
+    unsent: () => { const { input } = h.host.list()[0]; return input && [input.at - start, input.open]; },
+    async input(data) {
+      const before = pty.writes.length;
+      tab.input(data);
+      await waitUntil(() => pty.writes.length > before, 5_000, 'the input at the pty');
+      await h.daemon.request('status');
+    }
+  };
+}
+
+test('typed: the first key of a person is told at once, then at most once a second with the last key; what xterm.js sends by itself is not', async () => {
+  const { h, typed, input, pass, unsent } = await typing();
+  try {
+    assert.deepEqual(h.daemon.features, ['typed'], 'the pty host says that it reports typing');
+    for (const report of ['\x1b[I', '\x1b[24;80R', '\x1b[?1;2c', '\x1b]11;rgb:0000/0000/0000\x1b\\', '\x1b[<0;1;1M', '\x1b[O']) await input(report);
+    assert.deepEqual(typed, []);
+    assert.equal(unsent(), undefined);
+    await input('a');
+    assert.deepEqual(typed, [[0, true]], 'at once');
+    pass(400);
+    await input('b');
+    pass(400);
+    await input('\r');
+    await sleep(40);
+    assert.equal(typed.length, 1, 'within the second nothing more');
+    pass(200);
+    await waitUntil(() => typed.length === 2, 5_000, 'the end of the second');
+    assert.deepEqual(typed[1], [800, false], 'the last key, which was an Enter');
+    pass(5_000);
+    await sleep(40);
+    assert.equal(typed.length, 2, 'without a new key nothing more');
+    await input('c');
+    assert.deepEqual(typed[2], [6000, true]);
+    assert.deepEqual(unsent(), [6000, true]);
+  } finally {
+    await h.close();
+  }
+});
+
+test('typed: a write of the daemon is preceded by the keys it was not told of, and the next key is told at once', async () => {
+  const { h, id, pty, typed, input, pass, unsent } = await typing();
+  try {
+    await input('a');
+    pass(100);
+    await input('b');
+    assert.equal(typed.length, 1);
+    pass(100);
+    await h.daemon.request('write', { terminal: id, data: 'paste' });
+    assert.deepEqual(typed.slice(1), [[100, true]], 'told before the answer to the write');
+    assert.deepEqual(unsent(), [200, true], 'text of the daemon may stand in the field too');
+    pass(100);
+    await input('c');
+    assert.deepEqual(typed.slice(2), [[300, true]], 'told at once although less than a second went by');
+    await h.daemon.request('write', { terminal: id, data: '\r' });
+    assert.equal(unsent(), undefined, 'an Enter of the daemon sends all of it');
+    assert.equal(Buffer.concat(pty.writes).toString(), 'abpastec\r');
+  } finally {
+    await h.close();
+  }
+});
+
+test('typed: keys while no daemon is connected are in the list of the next one', async () => {
+  const { h, tab, pass, unsent } = await typing();
+  try {
+    await h.daemon.close();
+    pass(50);
+    tab.input('half a sentence');
+    await waitUntil(() => h.ptys[0].writes.length === 1, 5_000, 'the input at the pty');
+    const next = await client.PtyHostClient.connect({ port: h.port, key: h.key, daemonPort: harness.daemonPort });
+    assert.deepEqual((await next.request('list')).terminals[0].input, h.host.list()[0].input);
+    assert.deepEqual(unsent(), [50, true]);
+    await next.close();
+  } finally {
+    await h.close();
+  }
+});
+
+test('control: write is refused for a terminal that has ended and for one that does not exist', async () => {
+  const h = await fakeHost();
+  try {
+    const info = await h.open('x', [], { keepOnExit: true });
+    await h.daemon.request('write', { terminal: info.id, data: 'x' });
+    h.ptys[0].emit('exit', { exitCode: 0 });
+    await assert.rejects(h.daemon.request('write', { terminal: info.id, data: '\r' }), /has ended\.$/);
+    await assert.rejects(h.daemon.request('write', { terminal: 'none', data: '\r' }), /No terminal none\./);
+    assert.deepEqual(h.ptys[0].writes.map(String), ['x'], 'nothing more reached the pty');
+  } finally {
+    await h.close();
+  }
+});
