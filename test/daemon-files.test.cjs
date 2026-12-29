@@ -5,11 +5,9 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { loadOrCreateKey, Sessions } = require('../dist/daemon/auth.js');
-const { FileSecrets } = require('../dist/daemon/secrets.js');
 const { writePrivateFile, currentUserSid } = require('../dist/daemon/private-file.js');
 
-// Spec part 3.10 (daemon.key "which only this user can read"), part 3.7 (secrets.json), follow-up S7:
-// daemon.key, sessions.json, and secrets.json get an explicit user-only ACL on Windows (icacls) and mode 0600
+// daemon.key and sessions.json, which only this user can read, get an explicit user-only ACL on Windows (icacls) and mode 0600
 // elsewhere. Processes of the same user are out of scope.
 
 const system32 = program => join(process.env.SystemRoot || 'C:\\Windows', 'System32', program);
@@ -56,7 +54,7 @@ test('a daemon.key written with wider rights is narrowed when the daemon reads i
   assertPrivate(path);
 }));
 
-test('review LOW: a daemon.key with an extra explicit entry (Users may read) loses it when the daemon reads it', { skip: process.platform !== 'win32' && 'Windows ACLs only' }, () => withFolder(folder => {
+test('a daemon.key with an extra explicit entry (Users may read) loses it when the daemon reads it', { skip: process.platform !== 'win32' && 'Windows ACLs only' }, () => withFolder(folder => {
   const path = join(folder, 'daemon.key');
   writeFileSync(path, Buffer.alloc(32, 7));
   execFileSync(system32('icacls.exe'), [path, '/inheritance:r', '/grant:r', `*${currentUserSid()}:F`, '/grant', '*S-1-5-32-545:R'], { stdio: 'pipe' });
@@ -77,7 +75,7 @@ function dacl(path) {
   } finally { rmSync(saved, { recursive: true, force: true }); }
 }
 
-test('CI fix: explicit grants for SYSTEM and Administrators (as an elevated creator leaves them) are removed; only the user\'s entry stays', { skip: process.platform !== 'win32' && 'Windows ACLs only' }, () => withFolder(folder => {
+test('explicit grants for SYSTEM and Administrators (as an elevated creator leaves them) are removed; only the user\'s entry stays', { skip: process.platform !== 'win32' && 'Windows ACLs only' }, () => withFolder(folder => {
   const { restrictAclToUser } = require('../dist/daemon/private-file.js');
   const path = join(folder, 'elevated.json');
   writeFileSync(path, '{}');
@@ -99,24 +97,11 @@ test('sessions.json is only this user\'s', () => withFolder(folder => {
   assertPrivate(join(folder, 'sessions.json'));
 }));
 
-test('secrets.json is only this user\'s, and keeps values across instances', () => withFolder(async folder => {
-  const secrets = new FileSecrets(folder);
-  const changes = [];
-  secrets.onDidChange(event => changes.push(event.key));
-  await secrets.store('mcp.token.v1:abc', 'value-1');
-  assertPrivate(join(folder, 'secrets.json'));
-  assert.equal(await new FileSecrets(folder).get('mcp.token.v1:abc'), 'value-1');
-  await secrets.delete('mcp.token.v1:abc');
-  assert.equal(await secrets.get('mcp.token.v1:abc'), undefined);
-  assert.deepEqual(changes, ['mcp.token.v1:abc', 'mcp.token.v1:abc']);
-  assertPrivate(join(folder, 'secrets.json'));
-}));
-
 test('writing a private file replaces the old one and leaves no temporary file', () => withFolder(folder => {
-  const path = join(folder, 'secrets.json');
+  const path = join(folder, 'private.json');
   writeFileSync(path, 'old', { mode: 0o644 });
   writePrivateFile(path, 'new');
   assert.equal(readFileSync(path, 'utf8'), 'new');
   assertPrivate(path);
-  assert.deepEqual(readdirSync(folder), ['secrets.json']);
+  assert.deepEqual(readdirSync(folder), ['private.json']);
 }));

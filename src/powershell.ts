@@ -1,6 +1,5 @@
 /**
- * Quoting for the PowerShell command line that starts a CLI installed as a .cmd file on Windows. It has no VS Code
- * imports, so tests can load it alone.
+ * Quoting for the PowerShell command line that starts a CLI installed as a .cmd file on Windows.
  */
 
 /**

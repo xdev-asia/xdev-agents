@@ -5,10 +5,10 @@ import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { Banner, Button, IconButton, SearchInput, onThemeChange, readThemeColors } from '@xdev-asia/ui';
-import type { PublicTerminalInfo, TerminalsAnswer, TicketAnswer } from '../api-types';
-import { sanitizePaste } from '../paste';
-import { b64url } from '../session';
-import { linkTarget, parseStreamMessage, sameSize, sizeMessage, sizeToApply, streamAddress, streamProtocols, usableSize, type TerminalSize } from '../terminal-stream';
+import type { PublicTerminalInfo, TerminalsAnswer, TicketAnswer } from './api-types';
+import { sanitizePaste } from './paste';
+import { b64url } from './session';
+import { linkTarget, parseStreamMessage, sameSize, sizeMessage, sizeToApply, streamAddress, streamProtocols, usableSize, type TerminalSize } from './terminal-stream';
 import { messageOf, notify, useApi } from './common';
 
 type Connection = 'connecting' | 'live' | 'closed' | 'exited';
@@ -27,10 +27,10 @@ function terminalTheme(root: Element): { background?: string; foreground?: strin
 }
 
 /**
- * One terminal of the pty host shown with xterm.js (spec part 3.5): a ticket from the daemon, a WebSocket to port Q at
+ * One terminal of the pty host shown with xterm.js: a ticket from the daemon, a WebSocket to the pty host at
  * `/term/<id>`, binary frames out, input and the size in. Only a shown terminal has a stream; closing the view closes it.
  */
-export function TerminalView({ terminal }: { terminal: PublicTerminalInfo }): ReactNode {
+export function TerminalView({ terminal, onSize }: { terminal: PublicTerminalInfo; /** Must keep its identity: it is read when the view opens. */ onSize?: (size: TerminalSize & { terminal: string }) => void }): ReactNode {
   const api = useApi();
   const host = useRef<HTMLDivElement>(null);
   const [connection, setConnection] = useState<Connection>('connecting');
@@ -100,7 +100,8 @@ export function TerminalView({ terminal }: { terminal: PublicTerminalInfo }): Re
     };
     const disposables = [
       term.onData(data => send(encoder.encode(data))),
-      term.onBinary(data => send(Uint8Array.from(data, char => char.charCodeAt(0))))
+      term.onBinary(data => send(Uint8Array.from(data, char => char.charCodeAt(0)))),
+      term.onResize(size => onSize?.({ terminal: terminal.id, cols: size.cols, rows: size.rows }))
     ];
 
     // Paste: the end-of-paste mark is removed and a paste over 1 MB is refused, before xterm.js brackets and sends it.

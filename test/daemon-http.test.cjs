@@ -6,10 +6,9 @@ const { join } = require('node:path');
 const { randomBytes, createHash, createHmac } = require('node:crypto');
 const { test, describe, before, after } = require('node:test');
 const { WebSocket } = require('ws');
-const { createDaemonServer, shellCsp, viewCsp } = require('../dist/daemon/http.js');
+const { createDaemonServer, shellCsp } = require('../dist/daemon/http.js');
 const { Sessions, proof, token } = require('../dist/daemon/auth.js');
 
-// Spec docs/specs/2026-12-12-standalone-web-design.md part 3.10; phase 1 checks 1 and 3; follow-ups S1, S5, and the minors.
 
 function start(options = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'xdev-daemon-http-'));
@@ -49,7 +48,7 @@ function call(port, path, { method = 'GET', headers = {}, body, host } = {}) {
   });
 }
 
-/** Runs the `xdev-ai` side of /local/hello and returns a one-time code. */
+/** Runs the `xdev-agents` side of /local/hello and returns a one-time code. */
 async function codeFrom(server) {
   const client = token();
   const hello = await call(server.port, '/local/hello', { method: 'POST', body: { challenge: client } });
@@ -85,7 +84,7 @@ function upgrade(server, { origin, protocols, host } = {}) {
   });
 }
 
-describe('daemon HTTP guards (check 1.1)', () => {
+describe('daemon HTTP guards ', () => {
   let server, session;
   before(async () => { server = await start().listen(); session = await signIn(server); });
   after(() => server.close());
@@ -127,27 +126,27 @@ describe('daemon HTTP guards (check 1.1)', () => {
   });
 
   test('a WebSocket upgrade with another Origin, Origin: null, no Origin, or without the secret is refused', async () => {
-    const good = ['xdev.v1', `xdev.auth.${session.secret}`];
+    const good = ['xdev-agents.v1', `xdev-agents.auth.${session.secret}`];
     assert.equal((await upgrade(server, { origin: 'http://127.0.0.1:1', protocols: good })).status, 403);
     assert.equal((await upgrade(server, { origin: 'null', protocols: good })).status, 403);
     assert.equal((await upgrade(server, { protocols: good })).status, 403);
-    assert.equal((await upgrade(server, { origin: server.origin, protocols: ['xdev.v1'] })).status, 401);
-    assert.equal((await upgrade(server, { origin: server.origin, protocols: ['xdev.v1', `xdev.auth.${token()}`] })).status, 401);
-    assert.equal((await upgrade(server, { origin: server.origin, protocols: [`xdev.auth.${session.secret}`] })).status, 401, 'without xdev.v1');
+    assert.equal((await upgrade(server, { origin: server.origin, protocols: ['xdev-agents.v1'] })).status, 401);
+    assert.equal((await upgrade(server, { origin: server.origin, protocols: ['xdev-agents.v1', `xdev-agents.auth.${token()}`] })).status, 401);
+    assert.equal((await upgrade(server, { origin: server.origin, protocols: [`xdev-agents.auth.${session.secret}`] })).status, 401, 'without xdev-agents.v1');
     assert.equal((await upgrade(server, { origin: server.origin, protocols: good, host: 'evil.example' })).status, 421);
   });
 
-  test('a good upgrade gets only xdev.v1 back, never the secret (minor: subprotocol echo)', async () => {
-    const result = await upgrade(server, { origin: server.origin, protocols: ['xdev.v1', `xdev.auth.${session.secret}`] });
+  test('a good upgrade gets only xdev-agents.v1 back, never the secret', async () => {
+    const result = await upgrade(server, { origin: server.origin, protocols: ['xdev-agents.v1', `xdev-agents.auth.${session.secret}`] });
     assert.ok(result.open);
-    assert.equal(result.protocol, 'xdev.v1');
+    assert.equal(result.protocol, 'xdev-agents.v1');
     const hello = await result.nextMessage();
     assert.deepEqual(hello, { channel: 'events', type: 'hello', version: '9.9.9' });
     result.socket.close();
   });
 });
 
-describe('unauthenticated routes (follow-up S1)', () => {
+describe('unauthenticated routes', () => {
   let server, session;
   before(async () => { server = await start().listen(); session = await signIn(server); });
   after(() => server.close());
@@ -157,9 +156,6 @@ describe('unauthenticated routes (follow-up S1)', () => {
     assert.deepEqual(open, [
       'static GET /',
       'static GET /^\\/web\\/(app\\.js|app\\.css)$/',
-      'static GET /media/xdev-view-theme.css',
-      'static GET /^\\/media\\/([A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*(\\.js|\\.css|\\.png|\\.svg))$/',
-      'static GET /^\\/view\\/([a-z]+)$/',
       'bootstrap POST /api/session',
       'bootstrap POST /api/session/verify',
       'local POST /local/hello',
@@ -200,7 +196,7 @@ describe('unauthenticated routes (follow-up S1)', () => {
     assert.equal((await call(server.port, '/api/projects', { headers: auth })).status, 503);
     assert.equal((await call(server.port, '/api/projects/add', { method: 'POST', headers: auth, body: { path: '/x' } })).status, 503);
     assert.equal((await call(server.port, '/api/settings', { headers: auth })).status, 503);
-    assert.equal((await call(server.port, '/api/settings/set', { method: 'POST', headers: auth, body: { key: 'xdevAi.x', value: 1, level: 'user' } })).status, 503);
+    assert.equal((await call(server.port, '/api/settings/set', { method: 'POST', headers: auth, body: { key: 'x', value: 1 } })).status, 503);
   });
 
   test('a daemon built without accounts answers the accounts API with 503 once signed in', async () => {
@@ -223,11 +219,7 @@ describe('unauthenticated routes (follow-up S1)', () => {
     assert.equal((await call(server.port, '/web/app.css')).status, 200);
     assert.equal((await call(server.port, '/web/session.js')).status, 401, 'only the bundle and its stylesheet are served from the page folder');
     assert.equal((await call(server.port, '/web/app.js.LICENSE.txt')).status, 401);
-    assert.equal((await call(server.port, '/media/squad.js')).status, 200);
-    assert.equal((await call(server.port, '/media/claude-quota-settings.json')).status, 401, 'only scripts, styles, and images under /media');
-    assert.equal((await call(server.port, '/media/..%2Fpackage.json')).status, 401);
-    assert.equal((await call(server.port, '/view/squad')).status, 200);
-    assert.equal((await call(server.port, '/view/unknown')).status, 404);
+    assert.equal((await call(server.port, '/media/claude-quota.cjs')).status, 401, 'nothing of media/ is served');
   });
 
   test('every other route, known or not, needs the secret', async () => {
@@ -245,7 +237,7 @@ describe('unauthenticated routes (follow-up S1)', () => {
   });
 });
 
-describe('local endpoints and the daemon challenge (follow-up S5)', () => {
+describe('local endpoints and the daemon challenge', () => {
   test('/local/* refuses any request with an Origin header, even the daemon\'s own', async () => {
     const server = await start().listen();
     try {
@@ -309,7 +301,7 @@ describe('local endpoints and the daemon challenge (follow-up S5)', () => {
     } finally { await server.close(); }
   });
 
-  test('review LOW: a flood of hellos from one local process cannot block xdev-ai; the oldest open challenge is dropped instead', async () => {
+  test('a flood of hellos from one local process cannot block xdev-agents; the oldest open challenge is dropped instead', async () => {
     const server = await start().listen();
     try {
       const first = token();
@@ -317,7 +309,7 @@ describe('local endpoints and the daemon challenge (follow-up S5)', () => {
       for (let i = 0; i < 100; i++) assert.equal((await call(server.port, '/local/hello', { method: 'POST', body: { challenge: token() } })).status, 200, `hello ${i}`);
       const dropped = { challenge: firstHello.json.challenge, proof: proof(server.context.key, 'client', server.port, firstHello.json.challenge, first) };
       assert.equal((await call(server.port, '/local/code', { method: 'POST', body: dropped })).status, 403, 'the oldest challenge was dropped');
-      assert.ok(await codeFrom(server), 'xdev-ai still gets a code right after the flood');
+      assert.ok(await codeFrom(server), 'xdev-agents still gets a code right after the flood');
     } finally { await server.close(); }
   });
 
@@ -331,7 +323,7 @@ describe('local endpoints and the daemon challenge (follow-up S5)', () => {
   });
 });
 
-describe('the one-time code (check 1.3)', () => {
+describe('the one-time code ', () => {
   test('a code works once', async () => {
     const server = await start().listen();
     try {
@@ -412,7 +404,7 @@ describe('sessions', () => {
     const server = await start().listen();
     try {
       const a = await signIn(server), b = await signIn(server);
-      const socket = await upgrade(server, { origin: server.origin, protocols: ['xdev.v1', `xdev.auth.${b.secret}`] });
+      const socket = await upgrade(server, { origin: server.origin, protocols: ['xdev-agents.v1', `xdev-agents.auth.${b.secret}`] });
       const closed = new Promise(resolve => socket.socket.on('close', code => resolve(code)));
       assert.equal((await call(server.port, '/api/session/end-all', { method: 'POST', headers: { Origin: server.origin, Authorization: `Bearer ${a.secret}` }, body: {} })).status, 200);
       assert.equal(await closed, 4401);
@@ -436,17 +428,18 @@ describe('sessions', () => {
   });
 });
 
-describe('CSP and headers (minor: CSP as the spec says)', () => {
+describe('CSP and headers', () => {
   let server;
   before(async () => { server = await start().listen(); });
   after(() => server.close());
 
-  test('the shell page has script-src self, no inline script, frame-src self', async () => {
+  test('the shell page has script-src self, no inline script, and no frames', async () => {
     const page = await call(server.port, '/');
     const csp = page.headers['content-security-policy'];
     assert.equal(csp, shellCsp(server.port));
     assert.match(csp, /script-src 'self';/);
-    assert.match(csp, /frame-src 'self'/);
+    assert.match(csp, /default-src 'none'/);
+    assert.doesNotMatch(csp, /frame-src/);
     assert.match(csp, /frame-ancestors 'none'/);
     assert.doesNotMatch(csp, /unsafe-eval/);
     // Scripts stay 'self'. Styles also allow inline ones: xterm.js writes <style> elements of its own (see shellCsp).
@@ -457,18 +450,8 @@ describe('CSP and headers (minor: CSP as the spec says)', () => {
     assert.equal(page.headers['access-control-allow-origin'], undefined);
   });
 
-  test('a view frame has the sandbox CSP of part 3.4 with a fresh nonce', async () => {
-    const one = await call(server.port, '/view/board'), two = await call(server.port, '/view/board');
-    const csp = one.headers['content-security-policy'];
-    const nonce = /'nonce-([^']+)'/.exec(csp)[1];
-    assert.equal(csp, viewCsp(server.port, nonce));
-    assert.equal(csp, `sandbox allow-scripts allow-forms; default-src 'none'; form-action 'none'; script-src 'nonce-${nonce}' http://127.0.0.1:${server.port}/media/; style-src http://127.0.0.1:${server.port}/media/`);
-    assert.notEqual(csp, two.headers['content-security-policy']);
-    assert.doesNotMatch(csp, /allow-same-origin|allow-popups|allow-top-navigation/);
-  });
-
   test('the shell CSP lets the page reach the pty host port when one is known', () => {
-    assert.match(shellCsp(8790, 8791), /connect-src 'self' ws:\/\/127\.0\.0\.1:8790 ws:\/\/127\.0\.0\.1:8791;/);
+    assert.match(shellCsp(8840, 8841), /connect-src 'self' ws:\/\/127\.0\.0\.1:8840 ws:\/\/127\.0\.0\.1:8841;/);
   });
 
   test('a body over the limit of its route is refused', async () => {
@@ -477,7 +460,7 @@ describe('CSP and headers (minor: CSP as the spec says)', () => {
   });
 });
 
-describe('a session that cannot be saved, and expiry (review MEDIUM 2 and 3)', () => {
+describe('a session that cannot be saved, and expiry', () => {
   test('when sessions.json cannot be written, a valid secret still works over HTTP and /ws, and the failure is logged', { timeout: 30_000 }, async () => {
     let now = 1_000_000;
     const server = await start({ now: () => now }).listen();
@@ -487,7 +470,7 @@ describe('a session that cannot be saved, and expiry (review MEDIUM 2 and 3)', (
       now += 61_000;
       assert.equal((await call(server.port, '/api/health', { headers: { Authorization: `Bearer ${secret}` } })).status, 200);
       now += 61_000;
-      const socket = await upgrade(server, { origin: server.origin, protocols: ['xdev.v1', `xdev.auth.${secret}`] });
+      const socket = await upgrade(server, { origin: server.origin, protocols: ['xdev-agents.v1', `xdev-agents.auth.${secret}`] });
       assert.ok(socket.open, 'the upgrade succeeds and the daemon lives');
       socket.socket.close();
       assert.ok(server.lines.some(line => /sessions\.json/.test(line)), server.lines.join('\n'));
@@ -500,13 +483,13 @@ describe('a session that cannot be saved, and expiry (review MEDIUM 2 and 3)', (
     const server = await start({ now: () => now, sweepMs: 50 }).listen();
     try {
       const idle = await signIn(server);
-      const socket = await upgrade(server, { origin: server.origin, protocols: ['xdev.v1', `xdev.auth.${idle.secret}`] });
+      const socket = await upgrade(server, { origin: server.origin, protocols: ['xdev-agents.v1', `xdev-agents.auth.${idle.secret}`] });
       const closed = new Promise(resolve => socket.socket.on('close', code => resolve(code)));
       now += 12 * 3600_000 + 1;
       assert.equal(await closed, 4401);
 
       const old = await signIn(server);
-      const second = await upgrade(server, { origin: server.origin, protocols: ['xdev.v1', `xdev.auth.${old.secret}`] });
+      const second = await upgrade(server, { origin: server.origin, protocols: ['xdev-agents.v1', `xdev-agents.auth.${old.secret}`] });
       const secondClosed = new Promise(resolve => second.socket.on('close', code => resolve(code)));
       // Used every 11 hours, so never 12 hours idle, until it is 7 days old (each use saves sessions.json, a private write).
       const created = now;
@@ -530,7 +513,7 @@ describe('a session that cannot be saved, and expiry (review MEDIUM 2 and 3)', (
   });
 });
 
-describe('crash logging (review MEDIUM 2)', () => {
+describe('crash logging', () => {
   test('an uncaught exception or an unhandled rejection is logged, and the process goes on', () => {
     const { EventEmitter } = require('node:events');
     const { logCrashes } = require('../dist/daemon/crash-log.js');
@@ -547,10 +530,10 @@ describe('crash logging (review MEDIUM 2)', () => {
   });
 });
 
-describe('the secret stays out of logs and errors (minor)', () => {
-  test('review LOW: redact masks a terminal ticket too', () => {
+describe('the secret stays out of logs and errors', () => {
+  test('redact masks a terminal ticket too', () => {
     const { redact } = require('../dist/daemon/auth.js');
-    assert.equal(redact('protocols xdev.v1, xdev.ticket.abc_DEF-1.sig-2'), 'protocols xdev.v1, xdev.ticket.[redacted]');
+    assert.equal(redact('protocols xdev-agents.v1, xdev-agents.ticket.abc_DEF-1.sig-2'), 'protocols xdev-agents.v1, xdev-agents.ticket.[redacted]');
   });
 
   test('failed requests and upgrades with a secret do not log it or send it back', async () => {
@@ -562,9 +545,9 @@ describe('the secret stays out of logs and errors (minor)', () => {
       responses.push(await call(server.port, '/api/nothing', { method: 'POST', headers: { Origin: 'null', Authorization: `Bearer ${secret}` }, body: { secret } }));
       responses.push(await call(server.port, '/api/session', { method: 'POST', headers: { Origin: server.origin }, body: { code: secret } }));
       for (const result of [
-        await upgrade(server, { origin: 'https://evil.example', protocols: ['xdev.v1', `xdev.auth.${secret}`] }),
-        await upgrade(server, { origin: server.origin, protocols: ['xdev.v1', `xdev.auth.${secret}x`] }),
-        await upgrade(server, { origin: server.origin, protocols: ['xdev.v1', `xdev.auth.${secret}`], host: 'evil.example' }),
+        await upgrade(server, { origin: 'https://evil.example', protocols: ['xdev-agents.v1', `xdev-agents.auth.${secret}`] }),
+        await upgrade(server, { origin: server.origin, protocols: ['xdev-agents.v1', `xdev-agents.auth.${secret}x`] }),
+        await upgrade(server, { origin: server.origin, protocols: ['xdev-agents.v1', `xdev-agents.auth.${secret}`], host: 'evil.example' }),
       ]) responses.push({ text: result.body ?? '', headers: result.headers ?? {} });
       for (const response of responses) {
         assert.ok(!response.text.includes(secret), response.text);

@@ -10,7 +10,7 @@ const { findDaemon } = require('../dist/daemon/daemon-start.js');
 const { processAlive } = require('../dist/daemon/pty-client.js');
 const { readUnit, unitText } = require('../dist/daemon/service.js');
 
-// `xdev-ai service` (docs/specs/2026-12-23-service-install-design.md): the numbers are those of its acceptance checks.
+// `xdev-agents service`, on a played computer.
 
 const main = join(__dirname, '..', 'dist', 'daemon', 'main.js');
 const linuxOnly = { skip: process.platform !== 'linux' && 'systemd is on Linux only' };
@@ -26,7 +26,7 @@ function computer(extra = {}) {
   const pc = {
     home, calls: [], envs: [], linger: true, enabled: false, manager: true, systemd: true, fail: undefined, active: 'inactive', mainPid: 0, daemons: [],
     starts(unit) { pc.daemons.push(startDaemon({ data: unit.data, port: 0, log: () => {}, ptyHost: false })); pc.active = 'active'; },
-    unit: join(home, '.config', 'systemd', 'user', 'xdev-ai.service'), ...extra
+    unit: join(home, '.config', 'systemd', 'user', 'xdev-agents.service'), ...extra
   };
   pc.host = {
     platform: 'linux', home, env: { PATH: '/opt/tools/bin:/usr/bin' }, user: 'linh', uid: 4711, node: process.execPath, main, waitMs: 300,
@@ -39,7 +39,7 @@ function computer(extra = {}) {
       if (pc.fail && line.includes(pc.fail)) return done(1, '', `Failed: ${pc.fail}`);
       if (line.startsWith('loginctl show-user')) return pc.linger === undefined ? done(1, '', 'Failed to get user') : done(0, pc.linger ? 'yes\n' : 'no\n');
       if (line.startsWith('loginctl enable-linger')) { pc.linger = true; return done(0); }
-      if (line.startsWith('systemctl --user show xdev-ai.service')) return done(0, `${pc.mainPid}\n`);
+      if (line.startsWith('systemctl --user show xdev-agents.service')) return done(0, `${pc.mainPid}\n`);
       if (line.startsWith('systemctl --user is-active')) return done(pc.active === 'active' ? 0 : 3, `${pc.active}\n`);
       if (line.startsWith('systemctl --user stop')) pc.active = 'inactive';
       if (line.startsWith('systemctl --user show')) return done(pc.manager && pc.linger ? 0 : 1);
@@ -78,7 +78,7 @@ describe('the lock after a power cut', linuxOnly, () => {
     if (bootFile !== undefined) writeFileSync(join(data, 'daemon.boot'), bootFile);
     return data;
   };
-  test('5: a lock from before the computer started is taken, though its number belongs to a program now', async () => {
+  test('a lock from before the computer started is taken, though its number belongs to a program now', async () => {
     const data = locked(process.ppid, JSON.stringify({ pid: process.ppid, boot: '00000000-0000-0000-0000-000000000000' }));
     const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
     try {
@@ -90,7 +90,7 @@ describe('the lock after a power cut', linuxOnly, () => {
     assert.ok(!existsSync(join(data, 'daemon.lock')) && !existsSync(join(data, 'daemon.boot')), 'both go when the daemon stops');
     rmSync(data, { recursive: true, force: true });
   });
-  test('5: a lock of this start of the computer, one without the id, and one with another number are refused', async () => {
+  test('a lock of this start of the computer, one without the id, and one with another number are refused', async () => {
     for (const file of [JSON.stringify({ pid: process.ppid, boot }), undefined, JSON.stringify({ pid: 999_999, boot: 'other' }), '{"pid":']) {
       const data = locked(process.ppid, file);
       await assert.rejects(startDaemon({ data, port: 0, log: () => {}, ptyHost: false }), DaemonRuns, String(file));
@@ -98,7 +98,7 @@ describe('the lock after a power cut', linuxOnly, () => {
       rmSync(data, { recursive: true, force: true });
     }
   });
-  test('5: a second daemon ends with code 4, and the first goes on', async () => {
+  test('a second daemon ends with code 4, and the first goes on', async () => {
     const data = mkdtempSync(join(tmpdir(), 'xdev-second-'));
     const first = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
     // The lock names another live process than the one that asks, as with two daemons.
@@ -116,32 +116,32 @@ describe('the lock after a power cut', linuxOnly, () => {
 });
 
 describe('the unit', () => {
-  const odd = { node: '/opt/my node/bin/node', main: '/srv/100%/$HOME/a "b"\\c/main.js', data: '/home/linh/da ta', port: 8791, env: { PATH: '/a b:/usr/bin:/x%y/$z' } };
-  test('2: a path with a space, %, $, " and \\ is written so that systemd reads the same path', () => {
+  const odd = { node: '/opt/my node/bin/node', main: '/srv/100%/$HOME/a "b"\\c/main.js', data: '/home/linh/da ta', port: 8841, env: { PATH: '/a b:/usr/bin:/x%y/$z' } };
+  test('a path with a space, %, $, " and \\ is written so that systemd reads the same path', () => {
     const lines = unitText(odd).split('\n');
-    assert.match(lines[0], /^# Written by xdev-ai service install/);
-    assert.ok(lines.includes('ExecStart="/opt/my node/bin/node" "/srv/100%%/$$HOME/a \\"b\\"\\\\c/main.js" --data "/home/linh/da ta" --port 8791'), lines.join('\n'));
+    assert.match(lines[0], /^# Written by xdev-agents service install/);
+    assert.ok(lines.includes('ExecStart="/opt/my node/bin/node" "/srv/100%%/$$HOME/a \\"b\\"\\\\c/main.js" --data "/home/linh/da ta" --port 8841'), lines.join('\n'));
     // systemd expands $ in ExecStart only: https://man7.org/linux/man-pages/man5/systemd.exec.5.html, "Environment=".
     assert.ok(lines.includes('Environment="PATH=/a b:/usr/bin:/x%%y/$z"'), lines.join('\n'));
     for (const line of ['StartLimitIntervalSec=300', 'StartLimitBurst=5', 'KillMode=process', 'OOMPolicy=continue', 'Restart=on-failure', 'RestartSec=5', 'RestartPreventExitStatus=4', 'WantedBy=default.target']) assert.ok(lines.includes(line), line);
-    assert.deepEqual(readUnit(unitText(odd)), { node: odd.node, main: odd.main, data: odd.data, port: 8791 });
+    assert.deepEqual(readUnit(unitText(odd)), { node: odd.node, main: odd.main, data: odd.data, port: 8841 });
   });
-  test('2: a value with a line break is refused', () => {
+  test('a value with a line break is refused', () => {
     assert.throws(() => unitText({ ...odd, data: '/home/a\nExecStart=/bin/sh' }), /line break/);
     assert.throws(() => unitText({ ...odd, env: { PATH: '/a\nb' } }), /line break/);
   });
-  test('2: systemd accepts it, and starts exactly this program', { skip: spawnSync('systemd-analyze', ['--version']).status !== 0 && 'no systemd-analyze' }, () => {
+  test('systemd accepts it, and starts exactly this program', { skip: spawnSync('systemd-analyze', ['--version']).status !== 0 && 'no systemd-analyze' }, () => {
     const home = mkdtempSync(join(tmpdir(), 'xdev-unit %$-'));
     const node = join(home, 'no de');
     writeFileSync(node, '#!/bin/sh\n', { mode: 0o755 });
-    const file = join(home, 'xdev-ai.service');
+    const file = join(home, 'xdev-agents.service');
     writeFileSync(file, unitText({ ...odd, node }));
     const checked = spawnSync('systemd-analyze', ['--user', '--recursive-errors=no', 'verify', file], { encoding: 'utf8', env: { ...process.env, XDG_RUNTIME_DIR: home } });
     assert.equal(checked.status, 0, checked.stderr);
-    assert.doesNotMatch(checked.stderr, /xdev-ai\.service/);
+    assert.doesNotMatch(checked.stderr, /xdev-agents\.service/);
     rmSync(home, { recursive: true, force: true });
   });
-  test('8: PATH and the network variables go along; one with a password is named and is not in the unit', notWindows, async () => {
+  test('PATH and the network variables go along; one with a password is named and is not in the unit', notWindows, async () => {
     const pc = computer();
     pc.host.env = {
       PATH: '/opt/tools/bin:/usr/bin', HTTPS_PROXY: 'http://linh:geheim@proxy:3128', no_proxy: 'localhost,.corp', NODE_EXTRA_CA_CERTS: '/etc/corp.pem', ANTHROPIC_API_KEY: 'sk-ant-1',
@@ -153,14 +153,14 @@ describe('the unit', () => {
     for (const line of ['Environment="PATH=/opt/tools/bin:/usr/bin"', 'Environment="no_proxy=localhost,.corp"', 'Environment="NODE_EXTRA_CA_CERTS=/etc/corp.pem"']) assert.ok(text.includes(line), line);
     assert.doesNotMatch(text + out.stdout + out.stderr, /geheim|sk-ant|ANTHROPIC/);
     assert.match(out.stdout, /HTTPS_PROXY.*not copied/s);
-    assert.match(out.stdout, /systemctl --user edit xdev-ai\.service.*a % is written %%.*chmod 600 '.*xdev-ai\.service\.d\/override\.conf'.*xdev-ai stop --data '.*xdev-ai start --data '/s);
+    assert.match(out.stdout, /systemctl --user edit xdev-agents\.service.*a % is written %%.*chmod 600 '.*xdev-agents\.service\.d\/override\.conf'.*xdev-agents stop --data '.*xdev-agents start --data '/s);
     assert.match(out.stdout, /SSH_AUTH_SOCK/, 'a push with a key of an agent can fail');
     await pc.close();
   });
 });
 
-describe('xdev-ai service install', notWindows, () => {
-  test('review 6: whatever stands before an @ in the address of a proxy stays out of the unit, and out of --dry-run', async () => {
+describe('xdev-agents service install', notWindows, () => {
+  test('whatever stands before an @ in the address of a proxy stays out of the unit, and out of --dry-run', async () => {
     for (const value of ['http://u:geheim,@proxy', 'http://u:geheim/@proxy', 'geheim@proxy:1']) {
       const pc = computer(), out = io(pc);
       pc.host.env = { PATH: '/usr/bin', https_proxy: value, NO_PROXY: 'a@b' };
@@ -170,12 +170,12 @@ describe('xdev-ai service install', notWindows, () => {
       await pc.close();
     }
   });
-  test('review 3: while the service runs the daemon of another data folder nothing is written, and the command that ends that one is named', async () => {
+  test('while the service runs the daemon of another data folder nothing is written, and the command that ends that one is named', async () => {
     const pc = computer(), other = join(pc.home, 'other');
     assert.equal(await runCli(['service', 'install', '--data', pc.data], io(pc)), 0);
     const before = readFileSync(pc.unit, 'utf8'), out = io(pc);
     assert.equal(await runCli(['service', 'install', '--data', other], out), 1);
-    assert.ok(out.stderr.includes(`xdev-ai stop --data '${pc.data}'`), out.stderr);
+    assert.ok(out.stderr.includes(`xdev-agents stop --data '${pc.data}'`), out.stderr);
     assert.equal(readFileSync(pc.unit, 'utf8'), before);
     pc.active = 'inactive';
     const now = io(pc);
@@ -183,19 +183,19 @@ describe('xdev-ai service install', notWindows, () => {
     assert.equal(readUnit(readFileSync(pc.unit, 'utf8')).data, other);
     await pc.close();
   });
-  test('review 5: it says where the daemon answers, and is no success when none does', async () => {
+  test('it says where the daemon answers, and is no success when none does', async () => {
     const pc = computer(), out = io(pc);
     assert.equal(await runCli(['service', 'install', '--data', pc.data], out), 0, out.stderr);
     const { info } = await findDaemon(pc.data, 30_000);
-    assert.match(out.stdout, new RegExp(`Another program holds port 8790 now, so the daemon runs on port ${info.port}`));
+    assert.match(out.stdout, new RegExp(`Another program holds port 8840 now, so the daemon runs on port ${info.port}`));
     await pc.close();
     const none = computer({ starts() {} }), failed = io(none, { timeoutMs: 10, startWaitMs: 50 });
     assert.equal(await runCli(['service', 'install', '--data', none.data], failed), 1);
-    assert.match(failed.stderr, /is installed.*did not start.*daemon\.log.*systemctl --user status xdev-ai\.service.*xdev-ai service remove/s);
+    assert.match(failed.stderr, /is installed.*did not start.*daemon\.log.*systemctl --user status xdev-agents\.service.*xdev-agents service remove/s);
     assert.doesNotMatch(failed.stdout, /starts with the computer/);
     await none.close();
   });
-  test('review 10: a Node.js whose path systemd refuses is refused before anything is written', async () => {
+  test('a Node.js whose path systemd refuses is refused before anything is written', async () => {
     for (const node of ["/opt/o'node/node", '/opt/a"b/node', '/opt/a\\b/node', '/opt/a\tb/node']) {
       const pc = computer({ host: { node } }), out = io(pc);
       assert.equal(await runCli(['service', 'install', '--data', pc.data], out), 1);
@@ -204,35 +204,35 @@ describe('xdev-ai service install', notWindows, () => {
       await pc.close();
     }
   });
-  test('review 11: run again while the daemon is the service\'s own, it asks for no end of the terminals', async () => {
+  test('run again while the daemon is the service\'s own, it asks for no end of the terminals', async () => {
     const pc = computer();
     assert.equal(await runCli(['service', 'install', '--data', pc.data], io(pc)), 0);
     pc.mainPid = process.pid;
     const { info } = await findDaemon(pc.data, 30_000), same = io(pc), changed = io(pc);
-    assert.equal(await runCli(['service', 'install', '--port', '8790', '--data', pc.data], same), 0, same.stderr);
+    assert.equal(await runCli(['service', 'install', '--port', '8840', '--data', pc.data], same), 0, same.stderr);
     assert.match(same.stdout, /nothing changed/);
     assert.equal(await runCli(['service', 'install', '--port', '8801', '--data', pc.data], changed), 0, changed.stderr);
-    assert.match(changed.stdout, /counts after xdev-ai stop --data '.*terminals keep running/);
+    assert.match(changed.stdout, /counts after xdev-agents stop --data '.*terminals keep running/);
     assert.doesNotMatch(same.stdout + changed.stdout, /--terminals/);
     assert.equal(info.pid, process.pid);
     await pc.close();
   });
-  test('review 11: when it fails after linger was turned on, it says that this stays on', async () => {
+  test('when it fails after linger was turned on, it says that this stays on', async () => {
     const pc = computer({ linger: false, fail: '--user enable' }), out = io(pc, yes([]));
     assert.equal(await runCli(['service', 'install', '--data', pc.data], out), 1);
     assert.match(out.stderr, /Failed: --user enable\nYour services now run while nobody is signed in\. To undo that: loginctl disable-linger linh/);
     await pc.close();
   });
-  test('1: --dry-run prints the unit and the commands, writes nothing and changes nothing', async () => {
+  test('--dry-run prints the unit and the commands, writes nothing and changes nothing', async () => {
     const pc = computer({ linger: false }), out = io(pc, yes([]));
     assert.equal(await runCli(['service', 'install', '--dry-run', '--port', '8799', '--data', pc.data], out), 0, out.stderr);
     assert.match(out.stdout, /ExecStart=.*--port 8799/);
-    for (const command of ['loginctl enable-linger linh', 'systemctl --user daemon-reload', 'systemctl --user enable xdev-ai.service', 'systemctl --user start xdev-ai.service']) assert.ok(out.stdout.includes(command), command);
+    for (const command of ['loginctl enable-linger linh', 'systemctl --user daemon-reload', 'systemctl --user enable xdev-agents.service', 'systemctl --user start xdev-agents.service']) assert.ok(out.stdout.includes(command), command);
     assert.deepEqual(pc.calls, []);
     assert.ok(!existsSync(join(pc.home, '.config')) && !existsSync(pc.data));
     await pc.close();
   });
-  test('3: with linger off and a no, or nobody to ask, nothing is written and the command is printed', async () => {
+  test('with linger off and a no, or nobody to ask, nothing is written and the command is printed', async () => {
     for (const confirm of [undefined, () => false]) for (const linger of [false, undefined]) {
       const pc = computer({ linger }), out = io(pc, { confirm });
       assert.equal(await runCli(['service', 'install', '--data', pc.data], out), 1);
@@ -242,34 +242,34 @@ describe('xdev-ai service install', notWindows, () => {
       await pc.close();
     }
   });
-  test('3: a yes turns linger on for the person by name, before the service manager is asked; then the unit is written, turned on and started', async () => {
+  test('a yes turns linger on for the person by name, before the service manager is asked; then the unit is written, turned on and started', async () => {
     const asked = [], pc = computer({ linger: false }), out = io(pc, yes(asked));
     assert.equal(await runCli(['service', 'install', '--data', pc.data], out), 0, out.stderr);
     assert.equal(asked.length, 1);
     assert.match(asked[0], /nobody is signed in/);
-    assert.match(asked[0], /approve/);
-    assert.deepEqual(pc.changing(), ['loginctl enable-linger linh', 'systemctl --user daemon-reload', 'systemctl --user enable xdev-ai.service', 'systemctl --user reset-failed xdev-ai.service', 'systemctl --user start xdev-ai.service']);
+    assert.match(asked[0], /sign-ins and tokens/);
+    assert.deepEqual(pc.changing(), ['loginctl enable-linger linh', 'systemctl --user daemon-reload', 'systemctl --user enable xdev-agents.service', 'systemctl --user reset-failed xdev-agents.service', 'systemctl --user start xdev-agents.service']);
     assert.ok(pc.calls.indexOf('loginctl enable-linger linh') < pc.calls.findIndex(line => line.startsWith('systemctl')));
     if (process.platform !== 'win32') assert.equal(statSync(pc.unit).mode & 0o777, 0o600);
-    assert.deepEqual(readUnit(readFileSync(pc.unit, 'utf8')), { node: process.execPath, main, data: pc.data, port: 8790 });
-    assert.match(out.stdout, /port 8790/);
+    assert.deepEqual(readUnit(readFileSync(pc.unit, 'utf8')), { node: process.execPath, main, data: pc.data, port: 8840 });
+    assert.match(out.stdout, /port 8840/);
     await pc.close();
   });
-  test('3: an administrator is named when linger is refused, and nothing is written', async () => {
+  test('an administrator is named when linger is refused, and nothing is written', async () => {
     const pc = computer({ linger: false, fail: 'enable-linger' }), out = io(pc, yes([]));
     assert.equal(await runCli(['service', 'install', '--data', pc.data], out), 1);
     assert.match(out.stderr, /administrator.*sudo loginctl enable-linger linh/s);
     assert.ok(!existsSync(pc.unit));
     await pc.close();
   });
-  test('3 and 4: with a daemon that runs, its port is written and it is not stopped or started', async () => {
+  test('with a daemon that runs, its port is written and it is not stopped or started', async () => {
     const pc = computer(), daemon = await startDaemon({ data: pc.data, port: 0, log: () => {}, ptyHost: false });
     try {
       const out = io(pc);
       assert.equal(await runCli(['service', 'install', '--data', pc.data], out), 0, out.stderr);
       assert.equal(readUnit(readFileSync(pc.unit, 'utf8')).port, daemon.port);
       assert.ok(!pc.calls.some(line => / start /.test(line)));
-      assert.ok(out.stdout.includes(`xdev-ai stop --terminals --data '${pc.data}'`), out.stdout);
+      assert.ok(out.stdout.includes(`xdev-agents stop --terminals --data '${pc.data}'`), out.stdout);
       assert.ok(await findDaemon(pc.data, 30_000));
       const given = io(pc);
       assert.equal(await runCli(['service', 'install', '--port', '8801', '--data', pc.data], given), 0, given.stderr);
@@ -280,7 +280,7 @@ describe('xdev-ai service install', notWindows, () => {
       await pc.close();
     }
   });
-  test('8: without XDG_RUNTIME_DIR the folder of the person is used; with it, that one', async () => {
+  test('without XDG_RUNTIME_DIR the folder of the person is used; with it, that one', async () => {
     const pc = computer(), out = io(pc);
     assert.equal(await runCli(['service', 'install', '--data', pc.data], out), 0, out.stderr);
     for (const [index, line] of pc.calls.entries()) if (line.startsWith('systemctl')) assert.equal(pc.envs[index].XDG_RUNTIME_DIR, '/run/user/4711', line);
@@ -290,9 +290,9 @@ describe('xdev-ai service install', notWindows, () => {
     assert.ok(pc.envs.every(env => env.XDG_RUNTIME_DIR === '/run/other'));
     await pc.close();
   });
-  test('9: npx and a computer without systemd are refused, and nothing is written', async () => {
+  test('npx and a computer without systemd are refused, and nothing is written', async () => {
     for (const [change, says] of [
-      [{ host: { main: '/home/linh/.npm/_npx/0a1b/node_modules/@xdev-asia/ai-web/dist/daemon/main.js' } }, /npm install -g @xdev-asia\/ai-web/],
+      [{ host: { main: '/home/linh/.npm/_npx/0a1b/node_modules/xdev-agents/dist/daemon/main.js' } }, /npm install -g xdev-agents,/],
       [{ systemd: false }, /systemd/], [{ manager: false }, /service manager/]
     ]) {
       const pc = computer(change), out = io(pc, yes([]));
@@ -310,7 +310,7 @@ describe('xdev-ai service install', notWindows, () => {
     for (const action of ['install', 'remove']) {
       const out = io(pc);
       assert.equal(await runCli(['service', action, ...(action === 'install' ? ['--data', pc.data] : [])], out), 1);
-      assert.match(out.stderr, /was not written by xdev-ai/);
+      assert.match(out.stderr, /was not written by xdev-agents/);
       assert.equal(readFileSync(pc.unit, 'utf8'), '[Service]\nExecStart=/bin/true\n');
     }
     rmSync(pc.unit);
@@ -343,7 +343,7 @@ describe('with the unit installed', linuxOnly, () => {
       await pc.close();
     } };
   }
-  test('6 and 7: start has systemd start the unit; stop, then start at once, leaves a daemon that answers', { timeout: 120_000 }, async () => {
+  test('start has systemd start the unit; stop, then start at once, leaves a daemon that answers', { timeout: 120_000 }, async () => {
     const { pc, children, end } = withSystemd();
     try {
       assert.equal(await runCli(['service', 'install', '--data', pc.data], io(pc)), 0);
@@ -360,12 +360,12 @@ describe('with the unit installed', linuxOnly, () => {
         assert.ok(await findDaemon(pc.data, 30_000));
       }
       assert.equal(children.length, 3);
-      assert.ok(pc.calls.lastIndexOf('systemctl --user reset-failed xdev-ai.service') < pc.calls.lastIndexOf('systemctl --user start xdev-ai.service'));
+      assert.ok(pc.calls.lastIndexOf('systemctl --user reset-failed xdev-agents.service') < pc.calls.lastIndexOf('systemctl --user start xdev-agents.service'));
     } finally {
       await end();
     }
   });
-  test('6: another data folder starts as today; another port, and a program that is gone, are refused', async () => {
+  test('another data folder starts as today; another port, and a program that is gone, are refused', async () => {
     const pc = computer(), other = join(pc.home, 'other');
     pc.fail = '--user start';
     assert.equal(await runCli(['service', 'install', '--data', pc.data], io(pc)), 1);
@@ -378,11 +378,11 @@ describe('with the unit installed', linuxOnly, () => {
     assert.equal(elsewhere.spawned, 1);
     const port = io(pc);
     assert.equal(await runCli(['start', '--no-open', '--port', '9001', '--data', pc.data], port), 1);
-    assert.match(port.stderr, /port 8790.*xdev-ai service install --port 9001/s);
+    assert.match(port.stderr, /port 8840.*xdev-agents service install --port 9001/s);
     writeFileSync(pc.unit, readFileSync(pc.unit, 'utf8').replace(process.execPath, '/opt/gone/node'));
     const gone = io(pc);
     assert.equal(await runCli(['start', '--no-open', '--data', pc.data], gone), 1);
-    assert.match(gone.stderr, /\/opt\/gone\/node.*xdev-ai service install --data '/s);
+    assert.match(gone.stderr, /\/opt\/gone\/node.*xdev-agents service install --data '/s);
     assert.equal(port.spawned + gone.spawned, 0);
     assert.ok(!pc.calls.some(line => / start /.test(line)));
     await pc.close();
@@ -390,7 +390,7 @@ describe('with the unit installed', linuxOnly, () => {
 });
 
 describe('a command where the service is no part of it', linuxOnly, () => {
-  test('review 9: a home folder that cannot be read has no service, and start works as without one', async () => {
+  test('a home folder that cannot be read has no service, and start works as without one', async () => {
     const pc = computer(), out = io(pc, { timeoutMs: 10, startWaitMs: 50 });
     pc.host.home = '/dev/null';
     assert.equal(await runCli(['start', '--no-open', '--data', pc.data], out), 1);
@@ -399,15 +399,15 @@ describe('a command where the service is no part of it', linuxOnly, () => {
     assert.equal(await runCli(['status', '--data', pc.data], status), 3, status.stderr);
     await pc.close();
   });
-  test('review 2: a user without a name on this computer can use every command', () => {
+  test('a user without a name on this computer can use every command', () => {
     const code = "const os=require('node:os');os.userInfo=()=>{throw new Error('no entry')};const{currentServiceHost}=require(process.argv[1]);const host=currentServiceHost();if(host.user!==String(process.getuid()))process.exit(1)";
     assert.equal(spawnSync(process.execPath, ['-e', code, join(__dirname, '..', 'dist', 'daemon', 'service.js')]).status, 0);
   });
 });
 
-describe('xdev-ai service remove and status', notWindows, () => {
-  test('review 1: with a daemon that runs, the unit stays until the computer stops, so that no terminal ends with the next stop', async () => {
-    const pc = computer(), passing = join(pc.home, 'run', 'systemd', 'user', 'xdev-ai.service');
+describe('xdev-agents service remove and status', notWindows, () => {
+  test('with a daemon that runs, the unit stays until the computer stops, so that no terminal ends with the next stop', async () => {
+    const pc = computer(), passing = join(pc.home, 'run', 'systemd', 'user', 'xdev-agents.service');
     pc.host.env = { PATH: '/usr/bin', XDG_RUNTIME_DIR: join(pc.home, 'run') };
     assert.equal(await runCli(['service', 'install', '--data', pc.data], io(pc)), 0);
     const text = readFileSync(pc.unit, 'utf8');
@@ -421,11 +421,11 @@ describe('xdev-ai service remove and status', notWindows, () => {
     pc.calls.length = 0;
     assert.equal(await runCli(['service', 'remove'], io(pc)), 0);
     assert.ok(!existsSync(passing) && !existsSync(pc.unit));
-    assert.deepEqual(pc.changing(), ['systemctl --user stop xdev-ai.service', 'systemctl --user disable xdev-ai.service', 'systemctl --user daemon-reload']);
+    assert.deepEqual(pc.changing(), ['systemctl --user stop xdev-agents.service', 'systemctl --user disable xdev-agents.service', 'systemctl --user daemon-reload']);
     await pc.close();
   });
-  test('review 7: remove also works while the service manager of the person does not run', async () => {
-    const pc = computer(), link = join(dirname(pc.unit), 'default.target.wants', 'xdev-ai.service');
+  test('remove also works while the service manager of the person does not run', async () => {
+    const pc = computer(), link = join(dirname(pc.unit), 'default.target.wants', 'xdev-agents.service');
     assert.equal(await runCli(['service', 'install', '--data', pc.data], io(pc)), 0);
     mkdirSync(dirname(link), { recursive: true });
     symlinkSync(pc.unit, link);
@@ -437,7 +437,7 @@ describe('xdev-ai service remove and status', notWindows, () => {
     assert.throws(() => statSync(link));
     await pc.close();
   });
-  test('review 6: remove names what a person added, where a password can be', async () => {
+  test('remove names what a person added, where a password can be', async () => {
     const pc = computer(), file = `${pc.unit}.d/override.conf`;
     assert.equal(await runCli(['service', 'install', '--data', pc.data], io(pc)), 0);
     mkdirSync(dirname(file), { recursive: true });
@@ -449,7 +449,7 @@ describe('xdev-ai service remove and status', notWindows, () => {
     assert.doesNotMatch(out.stdout, /geheim/);
     await pc.close();
   });
-  test('review 4: stop keeps a daemon off that crashed and is about to be started again', async () => {
+  test('stop keeps a daemon off that crashed and is about to be started again', async () => {
     const pc = computer({ starts() {} });
     await runCli(['service', 'install', '--data', pc.data], io(pc, { timeoutMs: 10, startWaitMs: 10 }));
     pc.active = 'activating';
@@ -457,56 +457,56 @@ describe('xdev-ai service remove and status', notWindows, () => {
     const out = io(pc), other = io(pc);
     assert.equal(await runCli(['stop', '--data', pc.data], out), 0);
     assert.match(out.stdout, /not running\. Its service was about to start it, and is stopped now\./);
-    assert.deepEqual(pc.changing(), ['systemctl --user stop xdev-ai.service']);
+    assert.deepEqual(pc.changing(), ['systemctl --user stop xdev-agents.service']);
     pc.calls.length = 0;
     assert.equal(await runCli(['stop', '--data', join(pc.home, 'other')], other), 0);
     assert.deepEqual(pc.calls, []);
     await pc.close();
   });
-  test('review 5, 8 and 11: status says when no daemon comes up, keeps the port in its commands, and offers nothing that would be refused', async () => {
+  test('status says when no daemon comes up, keeps the port in its commands, and offers nothing that would be refused', async () => {
     const pc = computer({ starts() {} }), line = async (data = pc.data) => { const out = io(pc); await runCli(['status', '--data', data], out); return out.stdout; };
-    await runCli(['service', 'install', '--port', '18791', '--data', pc.data], io(pc, { timeoutMs: 10, startWaitMs: 10 }));
+    await runCli(['service', 'install', '--port', '18841', '--data', pc.data], io(pc, { timeoutMs: 10, startWaitMs: 10 }));
     for (const [active, says] of [['activating', /is starting its daemon, or tries again/], ['failed', /gave up/]]) {
       pc.active = active;
       const text = await line();
       assert.match(text, says);
-      assert.match(text, /journalctl --user -u xdev-ai\.service/);
+      assert.match(text, /journalctl --user -u xdev-agents\.service/);
       assert.doesNotMatch(text, /It starts with the computer/);
     }
     const other = join(pc.home, 'other');
-    assert.ok((await line(other)).includes(`xdev-ai stop --data '${pc.data}', then xdev-ai service install --data '${other}'`));
+    assert.ok((await line(other)).includes(`xdev-agents stop --data '${pc.data}', then xdev-agents service install --data '${other}'`));
     writeFileSync(pc.unit, readFileSync(pc.unit, 'utf8').replace(process.execPath, '/opt/gone/node'));
-    assert.match(await line(), /xdev-ai service install --port 18791 --data '/);
+    assert.match(await line(), /xdev-agents service install --port 18841 --data '/);
     rmSync(pc.unit);
     pc.systemd = false;
     assert.doesNotMatch(await line(), /service install/);
     await pc.close();
   });
-  test('10: remove needs no data folder, leaves no file of xDev AI, and stops no daemon', async () => {
+  test('remove needs no data folder, leaves no file of xDev Agents, and stops no daemon', async () => {
     const pc = computer();
     assert.equal(await runCli(['service', 'install', '--data', pc.data], io(pc)), 0);
     // Several editors: a command that needs the data folder would ask for --data.
-    for (const editor of ['Code', 'Cursor']) mkdirSync(join(pc.home, '.config', editor, 'User', 'globalStorage', 'xdev-asia.xdev-ai'), { recursive: true });
+    for (const editor of ['Code', 'Cursor']) mkdirSync(join(pc.home, '.config', editor, 'User', 'globalStorage', 'xdev-asia.xdev-agents'), { recursive: true });
     pc.calls.length = 0;
     pc.host.env = { PATH: '/usr/bin', XDG_RUNTIME_DIR: join(pc.home, 'run') };
     const out = io(pc);
     assert.equal(await runCli(['service', 'remove'], out), 0, out.stderr);
     assert.ok(!existsSync(pc.unit));
     assert.ok(await findDaemon(pc.data, 30_000), 'the daemon goes on');
-    assert.deepEqual(pc.changing(), ['systemctl --user disable xdev-ai.service', 'systemctl --user daemon-reload']);
+    assert.deepEqual(pc.changing(), ['systemctl --user disable xdev-agents.service', 'systemctl --user daemon-reload']);
     assert.match(out.stdout, /loginctl disable-linger linh/, 'linger stays: something else may need it');
     const again = io(pc);
     assert.equal(await runCli(['service', 'remove'], again), 0);
     assert.match(again.stdout, /not installed/);
     await pc.close();
   });
-  test('11: status tells the five states apart, with a daemon that runs and without one', async () => {
+  test('status tells the five states apart, with a daemon that runs and without one', async () => {
     const pc = computer(), line = async (data = pc.data) => {
       const out = io(pc);
       await runCli(['status', '--data', data], out);
       return out.stdout.split('\n').filter(text => /computer|service/i.test(text) && !text.startsWith('From another')).join('\n');
     };
-    assert.match(await line(), /does not start with the computer.*xdev-ai service install --data '/);
+    assert.match(await line(), /does not start with the computer.*xdev-agents service install --data '/);
     assert.equal(await runCli(['service', 'install', '--data', pc.data], io(pc)), 0);
     assert.match(await line(), /starts with the computer/i);
     assert.doesNotMatch(await line(), /not start/);
@@ -515,10 +515,10 @@ describe('xdev-ai service remove and status', notWindows, () => {
     assert.match(await line(), /loginctl enable-linger linh/);
     pc.linger = true;
     pc.enabled = false;
-    assert.match(await line(), /turned off.*xdev-ai service install/);
+    assert.match(await line(), /turned off.*xdev-agents service install/);
     pc.enabled = true;
     writeFileSync(pc.unit, readFileSync(pc.unit, 'utf8').replace(process.execPath, '/opt/gone/node'));
-    assert.match(await line(), /\/opt\/gone\/node.*xdev-ai service install/s);
+    assert.match(await line(), /\/opt\/gone\/node.*xdev-agents service install/s);
     const daemon = await startDaemon({ data: pc.data, port: 0, log: () => {}, ptyHost: false });
     try {
       assert.match(await line(), /\/opt\/gone\/node/);
@@ -529,8 +529,8 @@ describe('xdev-ai service remove and status', notWindows, () => {
   });
 });
 
-describe('xdev-ai service on every system', () => {
-  test('9: a system that is not Linux is refused, and nothing is written', async () => {
+describe('xdev-agents service on every system', () => {
+  test('a system that is not Linux is refused, and nothing is written', async () => {
     for (const platform of ['win32', 'darwin']) {
       const pc = computer({ host: { platform } }), out = io(pc, yes([]));
       assert.equal(await runCli(['service', 'install', '--data', pc.data], out), 1, platform);
@@ -545,7 +545,7 @@ describe('xdev-ai service on every system', () => {
     for (const argv of [['service'], ['service', 'start'], ['service', 'remove', '--data', 'x'], ['service', 'install', '--no-open'], ['service', 'install', 'now']]) {
       const out = io(pc);
       assert.equal(await runCli(argv, out), 2, argv.join(' '));
-      assert.match(out.stderr, /Usage: xdev-ai[\s\S]*service install/);
+      assert.match(out.stderr, /Usage: xdev-agents[\s\S]*service install/);
     }
     assert.deepEqual(pc.calls, []);
     await pc.close();
@@ -563,7 +563,7 @@ describe('xdev-ai service on every system', () => {
   test('on another system status says nothing of the service', async () => {
     const pc = computer({ host: { platform: 'darwin' } }), out = io(pc);
     await runCli(['status', '--data', pc.data], out);
-    assert.doesNotMatch(out.stdout, /xdev-ai service|with the computer/);
+    assert.doesNotMatch(out.stdout, /xdev-agents service|with the computer/);
     assert.deepEqual(pc.calls, []);
     await pc.close();
   });

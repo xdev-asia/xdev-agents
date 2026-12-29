@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
 /**
- * Files only this user may read: daemon.key, sessions.json, secrets.json (spec part 3.10, follow-up S7). Mode 0600
+ * Files only this user may read: daemon.key, sessions.json, the projects and their trust. Mode 0600
  * elsewhere; on Windows a protected DACL with one entry, full control for the user, set with icacls: inherited entries and
  * explicit ones (an elevated creator's SYSTEM and Administrators) are all gone. Other processes of the same user are out of scope: they can read the files as the user.
  */

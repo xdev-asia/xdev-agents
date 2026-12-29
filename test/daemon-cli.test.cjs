@@ -1,18 +1,17 @@
 const assert = require('node:assert/strict');
 const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { request } = require('node:http');
-const { tmpdir } = require('node:os');
+const { homedir, tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test, describe } = require('node:test');
 const { runCli } = require('../dist/daemon/cli.js');
-const { chooseDataFolder, standaloneDataFolder, extensionDataFolders } = require('../dist/daemon/paths.js');
+const { defaultDataFolder } = require('../dist/daemon/paths.js');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { findPtyHost, processAlive } = require('../dist/daemon/pty-client.js');
 
-// `xdev-ai` start, stop, open, status (spec parts 3.10 and 3.11); the data folder (part 3.7, reviewer: shared with
-// the extension by default).
+// `xdev-agents` start, stop, open, status; the data folder.
 
-const desktop = { platform: process.platform, env: { DISPLAY: ':0' }, home: tmpdir(), exists: () => false };
+const desktop = { platform: process.platform, env: { DISPLAY: ':0' } };
 
 /** What a command printed is in `stdout` and `stderr`; `out` and `err` are the functions the CLI calls, as often as it likes. */
 function io(extra = {}) {
@@ -47,14 +46,14 @@ async function ptyHostOf(data) {
   return undefined;
 }
 
-describe('xdev-ai commands', () => {
+describe('xdev-agents commands', () => {
   test('start runs a detached daemon; status, open, and stop talk to it after it proves itself', async () => {
     const data = mkdtempSync(join(tmpdir(), 'xdev-cli-'));
     try {
       assert.equal(await runCli(['status', '--data', data], io()), 3);
       const started = io();
       assert.equal(await runCli(['start', '--data', data, '--port', '0', '--no-open'], started), 0, started.stderr);
-      assert.match(started.stdout, /Started the xDev AI daemon on port \d+/);
+      assert.match(started.stdout, /Started the xDev Agents daemon on port \d+/);
       assert.deepEqual(started.opened, []);
 
       const status = io();
@@ -103,7 +102,7 @@ describe('xdev-ai commands', () => {
     }
   });
 
-  test('W0 check 1: open --print prints one address with a code that is good once, and opens nothing', async () => {
+  test('open --print prints one address with a code that is good once, and opens nothing', async () => {
     const data = mkdtempSync(join(tmpdir(), 'xdev-cli-print-'));
     try {
       assert.equal(await runCli(['open', '--print', '--data', data], io()), 3, 'no daemon runs');
@@ -124,7 +123,7 @@ describe('xdev-ai commands', () => {
     }
   });
 
-  test('W0 check 2: on Linux without a display, start and open open nothing, print no code, and name open --print', async () => {
+  test('on Linux without a display, start and open open nothing, print no code, and name open --print', async () => {
     const data = mkdtempSync(join(tmpdir(), 'xdev-cli-server-'));
     const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
     try {
@@ -136,8 +135,8 @@ describe('xdev-ai commands', () => {
         };
         const server = await run('linux', {});
         assert.deepEqual(server.opened, [], command);
-        assert.ok(server.stdout.includes(`xdev-ai open --print --data '${data}'`) || process.platform === 'win32', server.stdout);
-        assert.match(server.stdout, /xdev-ai open --print --data .*xdev-ai status --data /);
+        assert.ok(server.stdout.includes(`xdev-agents open --print --data '${data}'`) || process.platform === 'win32', server.stdout);
+        assert.match(server.stdout, /xdev-agents open --print --data .*xdev-agents status --data /);
         assert.doesNotMatch(server.stdout + server.stderr, /#code=|Opened/);
         for (const [platform, env] of [['linux', { DISPLAY: ':0' }], ['linux', { WAYLAND_DISPLAY: 'wayland-0' }], ['darwin', {}], ['win32', {}]]) {
           assert.equal((await run(platform, env)).opened.length, 1, `${command} ${platform} ${Object.keys(env)}`);
@@ -160,37 +159,40 @@ describe('xdev-ai commands', () => {
     }
   });
 
-  test('W0: status names the terminals\' port, the ssh command, and what to do about the port', () => {
+  test('status names the terminals\' port, the ssh command, and what to do about the port', () => {
     const { statusLines } = require('../dist/daemon/cli.js');
-    const lines = status => statusLines({ port: 8790, ...status }).join('\n');
-    const ssh = 'ssh -N -L 8790:127.0.0.1:8790 -L 8791:127.0.0.1:8791 <user>@<server>';
-    const fixed = lines({ ptyPort: 8791, terminalPort: 8791, terminalsProblem: null });
-    assert.match(fixed, /^Terminals: port 8791\.$/m);
+    const lines = status => statusLines({ port: 8840, ...status }).join('\n');
+    const ssh = 'ssh -N -L 8840:127.0.0.1:8840 -L 8841:127.0.0.1:8841 <user>@<server>';
+    const fixed = lines({ ptyPort: 8841, terminalPort: 8841, terminalsProblem: null });
+    assert.match(fixed, /^Terminals: port 8841\.$/m);
     assert.ok(fixed.includes(ssh), fixed);
-    assert.doesNotMatch(fixed, /xdevAi\.web\.terminalPort/, 'nothing to do');
-    const free = lines({ ptyPort: 8791, terminalPort: 0, terminalsProblem: null });
+    assert.doesNotMatch(fixed, /Settings page|stop --terminals/, 'nothing to do');
+    const free = lines({ ptyPort: 8841, terminalPort: 0, terminalsProblem: null });
     assert.ok(free.includes(ssh), free);
-    assert.match(free, /changes[^]*xdevAi\.web\.terminalPort/);
-    assert.match(lines({ ptyPort: 5000, terminalPort: 8791, terminalsProblem: null }), /xdevAi\.web\.terminalPort is 8791[^]*stop --terminals/);
-    const failed = lines({ ptyPort: null, terminalPort: 8791, terminalsProblem: 'listen EADDRINUSE: address already in use 127.0.0.1:8791' });
-    assert.match(failed, /^Terminals: not available: listen EADDRINUSE.*8791/m);
+    assert.match(free, /changes[^]*set terminalPort on the Settings page/);
+    assert.match(lines({ ptyPort: 5000, terminalPort: 8841, terminalsProblem: null }), /terminalPort is 8841[^]*stop --terminals/);
+    // Without a value in the settings: 8841, or a free port while that one is busy.
+    assert.doesNotMatch(lines({ ptyPort: 8841, terminalPort: null, terminalsProblem: null }), /changes/);
+    assert.match(lines({ ptyPort: 5000, terminalPort: null, terminalsProblem: null }), /changes[^]*set terminalPort/);
+    const failed = lines({ ptyPort: null, terminalPort: 8841, terminalsProblem: 'listen EADDRINUSE: address already in use 127.0.0.1:8841' });
+    assert.match(failed, /^Terminals: not available: listen EADDRINUSE.*8841/m);
     assert.match(failed, /tries again when you open the Terminals page/);
     assert.ok(failed.includes(ssh), 'the page works, and the terminals come to that port');
     const starting = lines({ ptyPort: null, terminalPort: 0, terminalsProblem: null });
     assert.match(starting, /^Terminals: starting\.$/m);
-    assert.ok(starting.includes('ssh -N -L 8790:127.0.0.1:8790 <user>@<server>'), starting);
-    assert.match(starting, /xdev-ai status again/);
-    assert.equal(lines({ ptyPort: null, terminalPort: 8790, terminalsProblem: 'x' }).match(/-L /g).length, 1, 'the daemon\'s own port is forwarded once');
+    assert.ok(starting.includes('ssh -N -L 8840:127.0.0.1:8840 <user>@<server>'), starting);
+    assert.match(starting, /xdev-agents status again/);
+    assert.equal(lines({ ptyPort: null, terminalPort: 8840, terminalsProblem: 'x' }).match(/-L /g).length, 1, 'the daemon\'s own port is forwarded once');
     assert.match(lines({ ptyPort: 5000, terminalPort: 0, terminalsProblem: null, terminalPortProblem: 'the setting is wrong.' }), /the setting is wrong\./);
-    assert.match(free, /and xdev-ai start\./, 'the default port is not named');
+    assert.match(free, /and xdev-agents start\./, 'the default port is not named');
     const quoted = process.platform === 'win32' ? '"/a b"' : "'/a b'";
-    const other = statusLines({ port: 9000, ptyPort: 5000, terminalPort: 8791, terminalsProblem: null }, '/a b').join('\n');
-    assert.ok(other.includes(`xdev-ai stop --terminals --data ${quoted} `), other);
-    assert.ok(other.includes(`xdev-ai start --port 9000 --data ${quoted}.`), other);
+    const other = statusLines({ port: 9000, ptyPort: 5000, terminalPort: 8841, terminalsProblem: null }, '/a b').join('\n');
+    assert.ok(other.includes(`xdev-agents stop --terminals --data ${quoted} `), other);
+    assert.ok(other.includes(`xdev-agents start --port 9000 --data ${quoted}.`), other);
     assert.equal(lines({}), '', 'an older daemon says nothing about its terminals');
   });
 
-  test('W0: status warns when others may read the data folder, and import-settings makes it for its owner only', { skip: process.platform === 'win32' && 'modes are POSIX only' }, async () => {
+  test('status warns when others may read the data folder, and start makes it for its owner only', { skip: process.platform === 'win32' && 'modes are POSIX only' }, async () => {
     const { chmodSync, statSync } = require('node:fs');
     const folder = mkdtempSync(join(tmpdir(), 'xdev-cli-mode-'));
     const data = join(folder, 'data');
@@ -198,13 +200,7 @@ describe('xdev-ai commands', () => {
     let daemon;
     try {
       const mode = path => statSync(path).mode & 0o777;
-      assert.equal(await runCli(['import-settings', join(folder, 'missing.json'), '--data', data], io()), 1);
-      assert.ok(!existsSync(data), 'an import that fails makes no folder');
-      writeFileSync(join(folder, 'settings.json'), '{ "xdevAi.web.terminalPort": 0 }');
-      assert.equal(await runCli(['import-settings', join(folder, 'settings.json'), '--data', data], io()), 0);
-      assert.equal(mode(data), 0o700);
-
-      // The way of `xdev-ai start`: the daemon's own process makes the folder.
+      // The way of `xdev-agents start`: the daemon's own process makes the folder.
       const started = join(folder, 'parent', 'started');
       assert.equal(await runCli(['start', '--no-open', '--port', '0', '--data', started], io()), 0);
       await ptyHostOf(started);
@@ -276,12 +272,12 @@ describe('xdev-ai commands', () => {
     }
   });
 
-  test('review LOW: the browser gets the one-time code from a file only this user reads, not from the launcher\'s command line', () => {
+  test('the browser gets the one-time code from a file only this user reads, not from the launcher\'s command line', () => {
     const data = mkdtempSync(join(tmpdir(), 'xdev-cli-launch-'));
     try {
       const { launchFile } = require('../dist/daemon/cli.js');
       const code = 'A'.repeat(43);
-      const url = `http://127.0.0.1:8790/#code=${code}`;
+      const url = `http://127.0.0.1:8840/#code=${code}`;
       const path = launchFile(data, url);
       assert.ok(!path.includes(code), 'the path the launcher gets has no code');
       assert.ok(path.startsWith(data));
@@ -302,16 +298,16 @@ describe('xdev-ai commands', () => {
   test('unknown commands are refused with usage', async () => {
     const out = io();
     assert.equal(await runCli(['launch'], out), 2);
-    assert.match(out.stderr, /Usage: xdev-ai/);
+    assert.match(out.stderr, /Usage: xdev-agents/);
     assert.match(out.stderr, /stop \[--terminals\]/);
   });
 
   test('an unknown option, with or without a command, prints usage to stderr and exits 2 without starting anything', async () => {
-    for (const argv of [['--verison'], ['--data', 'x', '--open'], ['--no-opne'], ['-p', '8790'], ['start', '--prot', '1'], ['stop', '--terminal'], ['status', '--port', '1'], ['open', '--no-open']]) {
+    for (const argv of [['--verison'], ['--data', 'x', '--open'], ['--no-opne'], ['-p', '8840'], ['start', '--prot', '1'], ['stop', '--terminal'], ['status', '--port', '1'], ['open', '--no-open']]) {
       const out = io({ spawnDaemon: () => { out.spawned++; } });
       assert.equal(await runCli(argv, out), 2, argv.join(' '));
       assert.match(out.stderr, /^Unknown option /, argv.join(' '));
-      assert.match(out.stderr, /Usage: xdev-ai/);
+      assert.match(out.stderr, /Usage: xdev-agents/);
       assert.equal(out.stdout, '');
       assert.equal(out.spawned, 0);
       assert.deepEqual(out.opened, []);
@@ -338,16 +334,16 @@ describe('xdev-ai commands', () => {
   test('help prints usage and exits 0', async () => {
     const out = io();
     assert.equal(await runCli(['--help'], out), 0);
-    assert.match(out.stdout, /Usage: xdev-ai/);
+    assert.match(out.stdout, /Usage: xdev-agents/);
     assert.deepEqual(out.opened, []);
   });
 
-  test('no command (npx @xdev-asia/ai-web) starts the daemon when none runs and opens the page; an option alone does the same', async () => {
+  test('no command (npx xdev-agents) starts the daemon when none runs and opens the page; an option alone does the same', async () => {
     const data = mkdtempSync(join(tmpdir(), 'xdev-cli-'));
     try {
       const first = io();
       assert.equal(await runCli(['--data', data, '--port', '0'], first), 0, first.stderr);
-      assert.match(first.stdout, /Started the xDev AI daemon on port \d+/);
+      assert.match(first.stdout, /Started the xDev Agents daemon on port \d+/);
       assert.equal(first.opened.length, 1, 'the page is opened');
       assert.match(first.opened[0], /^http:\/\/127\.0\.0\.1:\d+\/#code=/);
 
@@ -364,86 +360,14 @@ describe('xdev-ai commands', () => {
 });
 
 describe('data folder', () => {
-  const home = process.platform === 'win32' ? 'C:\\Users\\u' : '/home/u';
-  const env = process.platform === 'win32' ? { APPDATA: 'C:\\Users\\u\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' } : {};
-  const at = (...existing) => ({ platform: process.platform, env, home, exists: path => existing.some(e => path.includes(e)) });
-
-  test('--data wins', () => {
-    assert.deepEqual(chooseDataFolder('/x', at(join('Code', 'User'))), { folder: '/x', source: 'option' });
-  });
-
-  test('the extension folder is shared by default when one editor has it', () => {
-    const choice = chooseDataFolder(undefined, at(join('Code', 'User')));
-    assert.equal(choice.source, 'extension');
-    assert.ok(choice.folder.endsWith(join('Code', 'User', 'globalStorage', 'xdev-asia.xdev-ai')));
-  });
-
-  test('with several editors nothing is picked', () => {
-    const choice = chooseDataFolder(undefined, at(join('Code', 'User'), 'Cursor'));
-    assert.equal(choice.folder, undefined);
-    assert.equal(choice.candidates.length, 2);
-  });
-
-  test('without the extension, the daemon\'s own folder', () => {
-    assert.deepEqual(chooseDataFolder(undefined, at()), { folder: standaloneDataFolder(at()), source: 'standalone' });
-    assert.equal(standaloneDataFolder({ platform: 'win32', env: { LOCALAPPDATA: 'L' }, home: 'H', exists: () => false }), join('L', 'xdev-ai'));
-    assert.equal(standaloneDataFolder({ platform: 'darwin', env: {}, home: 'H', exists: () => false }), join('H', 'Library', 'Application Support', 'xdev-ai'));
-    assert.equal(standaloneDataFolder({ platform: 'linux', env: { XDG_DATA_HOME: 'X' }, home: 'H', exists: () => false }), join('X', 'xdev-ai'));
-    assert.equal(standaloneDataFolder({ platform: 'linux', env: {}, home: 'H', exists: () => false }), join('H', '.local', 'share', 'xdev-ai'));
-  });
-
-  test('the extension folders are looked for per platform and editor', () => {
-    const all = { exists: () => true };
-    assert.equal(extensionDataFolders({ platform: 'linux', env: {}, home: 'H', ...all })[0], join('H', '.config', 'Code', 'User', 'globalStorage', 'xdev-asia.xdev-ai'));
-    assert.equal(extensionDataFolders({ platform: 'darwin', env: {}, home: 'H', ...all })[3], join('H', 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage', 'xdev-asia.xdev-ai'));
-    assert.equal(extensionDataFolders({ platform: 'win32', env: { APPDATA: 'A' }, home: 'H', ...all })[1], join('A', 'Code - Insiders', 'User', 'globalStorage', 'xdev-asia.xdev-ai'));
-  });
-
-  test('the extension\'s folder under code-server is found, after the editors', () => {
-    const last = e => extensionDataFolders({ home: 'H', exists: () => true, ...e }).at(-1);
-    const storage = join('code-server', 'User', 'globalStorage', 'xdev-asia.xdev-ai');
-    assert.equal(last({ platform: 'linux', env: {} }), join('H', '.local', 'share', storage));
-    assert.equal(last({ platform: 'linux', env: { XDG_DATA_HOME: 'X' } }), join('X', storage));
-    assert.equal(last({ platform: 'darwin', env: {} }), join('H', '.local', 'share', storage));
-    const windows = extensionDataFolders({ platform: 'win32', env: { APPDATA: 'A' }, home: 'H', exists: () => true });
-    assert.equal(windows.length, 4);
-    assert.ok(windows.every(folder => !folder.includes('code-server')), windows.join(' | '));
-
-    const on = (...names) => ({ platform: 'linux', env: {}, home: 'H', exists: path => names.some(name => path.includes(join(name, 'User'))) });
-    assert.deepEqual(chooseDataFolder(undefined, on('code-server')), { folder: join('H', '.local', 'share', storage), source: 'extension' });
-    const several = chooseDataFolder(undefined, on('Code', 'code-server'));
-    assert.equal(several.folder, undefined);
-    assert.equal(several.candidates.length, 2);
-  });
-
   test('a relative --data names the same folder for every process', async () => {
     const out = io();
     assert.equal(await runCli(['status', '--data', 'no-such-folder'], out), 3);
     assert.ok(out.stdout.includes(resolve('no-such-folder')), out.stdout);
   });
 
-  test('when the extension\'s folder is taken and the daemon was used with its own before, a command that finds no daemon says so', async () => {
-    const folder = mkdtempSync(join(tmpdir(), 'xdev-cli-own-'));
-    try {
-      const at = (...names) => ({ platform: 'linux', env: {}, home: folder, exists: path => names.some(name => path.includes(name)) });
-      const own = join(folder, '.local', 'share', 'xdev-ai');
-      for (const command of ['status', 'open', 'stop']) {
-        const both = io({ environment: at('code-server', join('xdev-ai', 'daemon.key')) });
-        await runCli([command], both);
-        assert.ok(both.stderr.includes('--data') && both.stderr.includes(own), `${command}: ${both.stderr}`);
-        const one = io({ environment: at('code-server') });
-        await runCli([command], one);
-        assert.ok(!one.stderr.includes(own), `${command}: ${one.stderr}`);
-      }
-    } finally {
-      rmSync(folder, { recursive: true, force: true });
-    }
-  });
-
-  test('the CLI lists the candidates and stops when several editors have the extension', async () => {
-    const out = io({ environment: at(join('Code', 'User'), 'VSCodium') });
-    assert.equal(await runCli(['status'], out), 2);
-    assert.match(out.stderr, /--data/);
-    assert.match(out.stderr, /VSCodium/);
+  test('without --data it is ~/.xdev-agents on every system', () => {
+    assert.equal(defaultDataFolder(join('/home', 'u')), join('/home', 'u', '.xdev-agents'));
+    assert.equal(defaultDataFolder(), join(homedir(), '.xdev-agents'));
   });
 });

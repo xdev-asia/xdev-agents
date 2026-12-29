@@ -11,7 +11,7 @@ const { startDaemon } = require('../dist/daemon/main.js');
 const { runCli, provenRequest } = require('../dist/daemon/cli.js');
 const { proof, token } = require('../dist/daemon/auth.js');
 
-// Spec part 3.10 "Proving the daemon before a code is given out", phase 1 check 2, follow-up S6.
+// The command proves the daemon before a code is given out.
 
 function io() {
   const record = { out: '', err: '', opened: [] };
@@ -38,7 +38,7 @@ function squatter(answer) {
   return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({ server, seen, port: server.address().port })));
 }
 
-describe('xdev-ai open against a program that is not the daemon (check 1.2)', () => {
+describe('xdev-agents open against a program that is not the daemon', () => {
   const answers = {
     'a proof made with another key': (body, port) => { const c = token(); return { challenge: c, proof: proof(randomBytes(32), 'daemon', port, body.challenge, c) }; },
     'a random proof': () => ({ challenge: token(), proof: token() }),
@@ -72,7 +72,7 @@ describe('xdev-ai open against a program that is not the daemon (check 1.2)', ()
 /**
  * Tries to bind a second listening socket on the daemon's port and reports `BOUND` or `REFUSED <reason>`. On Windows
  * the socket is made by .NET in PowerShell with SO_REUSEADDR set, which Node cannot set: a second Node listener on
- * default options proves nothing there (follow-up S6). Elsewhere Node's own listener, which sets SO_REUSEADDR on
+ * default options proves nothing there. Elsewhere Node's own listener, which sets SO_REUSEADDR on
  * POSIX, with SO_REUSEPORT when asked. A bound socket is held until `release()`.
  */
 function bindBeside(port, { address, reuseAddress = false, reusePort = false }) {
@@ -106,7 +106,7 @@ function bindBeside(port, { address, reuseAddress = false, reusePort = false }) 
   });
 }
 
-describe('a second listener beside the daemon (check 1.2, follow-up S6)', () => {
+describe('a second listener beside the daemon', () => {
   let data, daemon, key;
   before(async () => {
     data = mkdtempSync(join(tmpdir(), 'xdev-squat-daemon-'));

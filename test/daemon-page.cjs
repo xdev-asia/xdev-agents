@@ -5,6 +5,7 @@ const { join } = require('node:path');
 const { WebSocket } = require('ws');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { proof, token } = require('../dist/daemon/auth.js');
+const { protocols } = require('../dist/names.js');
 
 async function post(port, path, body, headers = {}) {
   const response = await fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
@@ -39,7 +40,7 @@ async function attach(port, key, root) {
     return answer.json;
   };
   const page = async () => {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, ['xdev.v1', `xdev.auth.${session.secret}`], { origin: `http://127.0.0.1:${port}` });
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, [protocols.page, `${protocols.pageSecret}${session.secret}`], { origin: `http://127.0.0.1:${port}` });
     const got = [];
     socket.on('message', text => got.push(JSON.parse(String(text))));
     await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
@@ -51,7 +52,7 @@ async function attach(port, key, root) {
       async close() { if (socket.readyState === WebSocket.CLOSED) return; socket.close(); await new Promise(resolve => socket.once('close', resolve)); }
     };
     pages.push(it);
-    await it.next(message => message.channel === 'ui' && message.type === 'pending', 'what waits');
+    await it.next(message => message.channel === 'events' && message.type === 'hello', 'the greeting');
     return it;
   };
   const folder = name => { const path = join(root, name); mkdirSync(path, { recursive: true }); return path; };

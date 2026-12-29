@@ -1,4 +1,4 @@
-// Spec phase 1 check 10 (docs/specs/2026-12-12-standalone-web-design.md), the part that needs no person: through ConPTY, Vietnamese text and
+// Through ConPTY, Vietnamese text and
 // an emoji arrive as sent, and a resize from 80x24 to 120x40 reaches the CLI and the mirror. It runs where node-pty loads on win32 and is
 // skipped elsewhere (ConPTY is Windows only). Claude Code drawing its screen after a resize is checked by hand.
 const assert = require('node:assert/strict');
@@ -16,7 +16,7 @@ const skip = process.platform !== 'win32' ? `ConPTY exists on Windows only; this
 const text = 'Tiếng Việt có dấu: ắ ằ ẳ ẵ ặ';
 const emoji = '😀';
 
-test('check 10 (Windows) a: Vietnamese text and an emoji printed through ConPTY arrive at the stream and in the mirror exactly as printed', { skip, timeout: 60_000 }, async t => {
+test('Vietnamese text and an emoji printed through ConPTY arrive at the stream and in the mirror exactly as printed', { skip, timeout: 60_000 }, async t => {
   const h = await startHost();
   try {
     const info = await h.open('conpty');
@@ -40,7 +40,7 @@ test('check 10 (Windows) a: Vietnamese text and an emoji printed through ConPTY 
   }
 });
 
-test('check 10 (Windows) b: a resize from 80x24 to 120x40 reaches the CLI, which prints its size, and the mirror has 120 columns', { skip, timeout: 60_000 }, async t => {
+test('a resize from 80x24 to 120x40 reaches the CLI, which prints its size, and the mirror has 120 columns', { skip, timeout: 60_000 }, async t => {
   const h = await startHost();
   try {
     const info = await h.open('conpty');

@@ -1,25 +1,17 @@
 /**
  * What an AI terminal is started with: the CLI, its arguments, the environment, the PowerShell wrapper of a `.cmd` CLI on Windows,
- * the Claude sign-in script elsewhere, the quota status line, and the session arguments. Pure: no `vscode`, no file or process
- * access. The caller does the asynchronous parts first (finding the CLI, the quota capture decision and its slot, the launch settings
- * file, the session arguments, the MCP environment) and passes the results in (docs/specs/2026-12-12-standalone-web-design.md, part 2.2).
+ * the Claude sign-in script elsewhere, the quota status line, and the session arguments. Pure: no file or process access. The caller
+ * does the asynchronous parts first (finding the CLI, the quota capture decision and its slot, the session arguments) and passes the
+ * results in.
  */
 import { extname, join } from 'node:path';
 import { claudeLoginScript } from './claude-login';
+import { variables } from './names';
 import { powershellArguments } from './powershell';
-import { captureEnvironment, launchSettingsName } from './quota-slots';
-import { terminalArguments, terminalProfileEnv, terminalProviders, type TerminalProfile } from './terminal-profiles';
-import { terminalIdVariable } from './terminal-restore';
+import { captureEnvironment, type Capture } from './quota-slots';
+import { terminalArguments, terminalProfileEnv, terminalProfileId, terminalProviders, type TerminalProfile } from './terminal-profiles';
 
 export type LaunchAction = 'open' | 'bypass' | 'signIn';
-
-/** Extra arguments, a terminal name, and Claude Code settings for one session another feature opens. */
-export interface ExtraLaunch {
-  args: readonly string[];
-  name: string;
-  /** Claude Code settings for this session only; the caller writes them to `launchSettings` (see `launchSettingsPath`). */
-  settings?: Record<string, unknown>;
-}
 
 export interface LaunchInput {
   profile: TerminalProfile;
@@ -29,16 +21,15 @@ export interface LaunchInput {
   systemRoot?: string;
   /** The CLI's absolute path. */
   cli: string;
-  /** Running on a remote host or the web: Codex signs in with a device code. */
-  remote: boolean;
-  /** The quota capture decision of `reserveCapture` (a slot was reserved), with the hook, the program that can run it as Node, and the settings file it uses. */
-  capture?: { slot: string; hook: string; node: string; settingsFile: string };
-  extra?: ExtraLaunch;
-  /** The file the caller wrote for `extra.settings`; used for `--settings` in place of the quota settings file. */
-  launchSettings?: string;
-  /** The address and token of xDev AI MCP (`mcpControl().environment()`). */
-  mcpEnv?: Readonly<Record<string, string>>;
-  /** The arguments of `sessionArguments` and the terminal id of the record, for a terminal that is remembered. */
+  /** The quota capture decision of `reserveCapture`, when a slot was reserved. */
+  capture?: Capture;
+  /** The name of the terminal instead of the one made of the account and the action. */
+  name?: string;
+  /** The file for `--settings` in place of the one of `capture`; it holds that one's status line too. */
+  settingsFile?: string;
+  /** More arguments, after `--settings`. */
+  args?: readonly string[];
+  /** The arguments of `sessionArguments` and an id for the terminal, for one that is remembered. */
   session?: { args: readonly string[]; terminalId: string };
   /** The folder the terminal starts in. */
   cwd?: string;
@@ -53,49 +44,34 @@ export interface TerminalLaunchOptions {
   env: Record<string, string | null>;
 }
 
-/** The file `--settings` points at for a launch with its own settings: one per account and capture state, under the data folder. */
-export function launchSettingsPath(dataFolder: string, configDir: string, capturing: boolean): string {
-  return join(dataFolder, 'launch-settings', launchSettingsName(configDir, capturing));
-}
-
-/** The text of that file: the quota status line settings, when there are any, with the launching feature's settings over them. */
-export function launchSettingsContent(base: Record<string, unknown>, settings: Record<string, unknown>): string {
-  return JSON.stringify({ ...base, ...settings }, null, 2);
-}
-
 export function terminalLaunch(input: LaunchInput): TerminalLaunchOptions {
-  const { profile, action, platform, cli, extra } = input;
+  const { profile, action, platform, cli } = input;
   const signIn = action === 'signIn';
   const provider = profile.provider;
-  const args = terminalArguments(provider, action, input.remote);
-  const env = terminalProfileEnv(profile);
-  Object.assign(env, input.mcpEnv);
-  if (input.capture) {
-    Object.assign(env, captureEnvironment({
-      ...input.capture, signIn, platform
-    }));
-  }
-  const settingsFile = input.launchSettings ?? input.capture?.settingsFile;
+  const args = terminalArguments(provider, action);
+  const env = { ...terminalProfileEnv(profile), [variables.account]: terminalProfileId(profile) };
+  if (input.capture) Object.assign(env, captureEnvironment(input.capture, signIn, platform));
+  const settingsFile = input.settingsFile ?? input.capture?.settingsFile;
   if (!signIn && settingsFile) args.push('--settings', settingsFile);
-  if (extra) args.push(...extra.args);
+  if (input.args) args.push(...input.args);
   if (input.session) {
     args.push(...input.session.args);
-    env[terminalIdVariable] = input.session.terminalId;
+    env[variables.terminalId] = input.session.terminalId;
   }
   let shellPath = cli;
   let shellArgs = args;
   if (platform === 'win32' && extname(cli).toLowerCase() === '.cmd') {
     shellPath = join(input.systemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    env.XDEV_AI_CLI_PATH = cli;
-    shellArgs = ['-NoLogo', '-NoProfile', '-Command', `& $env:XDEV_AI_CLI_PATH ${powershellArguments(args)}; exit $LASTEXITCODE`];
+    env[variables.cliPath] = cli;
+    shellArgs = ['-NoLogo', '-NoProfile', '-Command', `& $env:${variables.cliPath} ${powershellArguments(args)}; exit $LASTEXITCODE`];
   }
   if (provider === 'claude' && signIn && platform !== 'win32') {
-    env.XDEV_AI_CLI_PATH = cli;
+    env[variables.cliPath] = cli;
     shellPath = '/bin/sh';
     shellArgs = ['-c', claudeLoginScript];
   }
   return {
-    name: extra?.name ?? [terminalProviders[provider].name, signIn ? 'Sign in' : action === 'bypass' ? 'Bypass' : '', profile.name].filter(Boolean).join(' · '),
+    name: input.name ?? [terminalProviders[provider].name, signIn ? 'Sign in' : action === 'bypass' ? 'Bypass' : '', profile.name].filter(Boolean).join(' · '),
     shellPath,
     shellArgs,
     ...(input.cwd === undefined ? {} : { cwd: input.cwd }),

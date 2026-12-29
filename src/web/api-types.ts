@@ -1,8 +1,8 @@
 /** What the daemon's API answers, taken from the daemon's own types so the page and the routes cannot drift apart. Types only. */
-import type { PublicAccount } from '../accounts';
-import type { ProjectWarning, PublicProject } from '../projects';
-import type { SettingView } from '../settings';
-import type { PublicTerminalInfo } from '../terminals';
+import type { PublicAccount } from '../daemon/accounts';
+import type { ProjectWarning, PublicProject } from '../daemon/projects';
+import type { SettingView } from '../daemon/settings';
+import type { PublicTerminalInfo } from '../daemon/terminals';
 
 export type { ProjectWarning, PublicAccount, PublicProject, PublicTerminalInfo, SettingView };
 
@@ -16,7 +16,7 @@ export interface SettingsAnswer { settings: SettingView[] }
 export type Provider = 'claude' | 'codex' | 'gemini';
 export type LaunchAction = 'open' | 'bypass' | 'signIn';
 
-/** Names as `terminalProviders` in `../../terminal-profiles.ts` has them (a test compares the two); that file uses node modules. */
+/** Names as `terminalProviders` in `../terminal-profiles.ts` has them (a test compares the two); that file uses node modules. */
 export const providers: ReadonlyArray<{ id: Provider; name: string; note?: string }> = [
   { id: 'claude', name: 'Claude Code' },
   { id: 'codex', name: 'Codex' },

@@ -1,4 +1,4 @@
-// Runs the built page (dist/daemon/web/app.js) in jsdom against a real daemon, for test/daemon-web-page.test.cjs and
+// Runs the built page (dist/web/app.js) in jsdom against a real daemon, for test/daemon-web-page.test.cjs and
 // test/daemon-web-terminals.test.cjs. jsdom has no layout, no canvas and no WebSocket: `fetch` goes to the daemon over node:http, and a
 // socket is either a stand-in that only records what the page asks for, or (`realSockets`) a `ws` client that sends the page's origin as
 // a browser does.
@@ -11,7 +11,7 @@ const { JSDOM } = require('jsdom');
 const { WebSocket: WsClient } = require('ws');
 const { shellHtml } = require('../dist/daemon/web-shell.js');
 
-const bundle = () => readFileSync(join(__dirname, '..', 'dist', 'daemon', 'web', 'app.js'), 'utf8');
+const bundle = () => readFileSync(join(__dirname, '..', 'dist', 'web', 'app.js'), 'utf8');
 
 function call(port, method, path, headers, body) {
   return new Promise((resolve, reject) => {
@@ -35,7 +35,7 @@ function loadPage(url, port, { realSockets = false, userAgent } = {}) {
   const { window } = dom;
   const sockets = [], errors = [];
   Object.defineProperty(window, 'crypto', { value: webcrypto });
-  // The desktop app's marker (`XDevAIDesktop/<version>`) is read from navigator.userAgent; jsdom's own is kept when none is given.
+  // The desktop app's marker (`xDevAgentsDesktop/<version>`) is read from navigator.userAgent; jsdom's own is kept when none is given.
   if (userAgent !== undefined) Object.defineProperty(window.navigator, 'userAgent', { value: userAgent });
   window.TextEncoder = TextEncoder;
   window.matchMedia = query => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
@@ -97,7 +97,7 @@ async function until(check, what, ms = 20_000) {
 }
 
 /**
- * A one-time code, as `xdev-ai open` gets it. `provenRequest` shares node's keep-alive agent, and the daemon closes a connection that
+ * A one-time code, as `xdev-agents open` gets it. `provenRequest` shares node's keep-alive agent, and the daemon closes a connection that
  * was idle for 5 s: a request that picks that connection just then is reset (ECONNRESET). A new connection answers, so it asks once more.
  */
 async function codeFor(port, key) {

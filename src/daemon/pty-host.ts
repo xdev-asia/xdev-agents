@@ -1,7 +1,7 @@
 /**
- * The pty host (docs/specs/2026-12-12-standalone-web-design.md, parts 3.1, 3.5, 3.6, 3.10): a process apart from the daemon that
+ * The pty host: a process apart from the daemon that
  * owns every interactive terminal, keeps a headless xterm.js mirror of each, and serves terminal streams on its own loopback
- * port Q. The daemon talks to it over `/control` after both proved that they hold daemon.key. node-pty and @xterm/headless are
+ * port. The daemon talks to it over `/control` after both proved that they hold daemon.key. node-pty and @xterm/headless are
  * loaded only when a terminal opens, so this module loads anywhere.
  */
 import { randomUUID } from 'node:crypto';
@@ -9,14 +9,13 @@ import { EventEmitter } from 'node:events';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
-import type { TerminalExitReason } from '../host';
 import { loadNodePty } from './node-pty';
-import { QuotaSlots, quotaSlotVariable, slotOf, terminalClosed, terminalOpened, type LiveTerminal } from '../quota-slots';
+import { QuotaSlots, slotOf, terminalClosed, terminalOpened, type LiveTerminal } from '../quota-slots';
 import {
   activityIntervalMs, budgetCuts, ByteLog, challenge, checkTicket, controlPath, controlSubprotocol, cutFrames, fromBase64, frameIntervalMs,
   halvedScrollback, maxPasteBytes, mirrorPauseBytes, mirrorResumeBytes, mirrorSafeLength, NonceBook, proof, ptyProtocolVersion, ptySettings,
   residentCheckMs, residentLimitBytes, sameBytes, sendHighWater, sendLowWater, streamRequestCheck, streamSubprotocol, terminalEnvironment,
-  terminalPathPrefix, ticketFromProtocols, ticketKey, type PtySettings, type TicketClaims
+  terminalPathPrefix, ticketFromProtocols, ticketKey, type PtySettings, type TerminalExitReason, type TicketClaims
 } from './pty-protocol';
 
 /** The part of node-pty's `IPty` the host uses. Tests give a stand-in. */
@@ -322,16 +321,16 @@ export class PtyHost extends EventEmitter {
   }
 
   // -------------------------------------------------------------------------------------------------------------------------
-  // Synchronous views (part 3.6: the quota registry's `live()`).
+  // Synchronous views.
 
   /** Every terminal that is open, including one whose program ended and that was not closed yet. */
   list(): TerminalInfo[] {
     return [...this.terminals.values()].map(terminal => this.info(terminal));
   }
 
-  /** The slot and account folder of each open terminal, from its creation environment, for `QuotaSlots`. */
+  /** The slot and the account of each open terminal, from its creation environment, for `QuotaSlots`. */
   liveSlots(): LiveTerminal[] {
-    return [...this.terminals.values()].map(terminal => slotOf({ env: terminal.env }));
+    return [...this.terminals.values()].map(terminal => slotOf(terminal.env));
   }
 
   /** The terminals closed since the host started, newest last (at most 200): a daemon that reconnects reads what ended meanwhile. */
@@ -367,7 +366,7 @@ export class PtyHost extends EventEmitter {
     const id = request.id ?? randomUUID();
     if (!/^[A-Za-z0-9_.-]{1,80}$/.test(id)) throw new Error('A terminal id has 1 to 80 letters, digits, dots, dashes, or underscores.');
     if (this.terminals.has(id)) throw new Error(`A terminal ${id} is open already.`);
-    if (this.terminals.size >= this.settings.maxTerminals) throw new Error(`At most ${this.settings.maxTerminals} terminals can be open (xdevAi.web.maxTerminals).`);
+    if (this.terminals.size >= this.settings.maxTerminals) throw new Error(`At most ${this.settings.maxTerminals} terminals can be open.`);
     const env: Record<string, string | null> = {};
     for (const [name, value] of Object.entries(request.env ?? {})) if (typeof value === 'string' || value === null) env[name] = value;
     const args = Array.isArray(request.shellArgs) ? request.shellArgs.filter((arg): arg is string => typeof arg === 'string') : [];
@@ -383,7 +382,7 @@ export class PtyHost extends EventEmitter {
       closed: false, keepOnExit: request.keepOnExit === true, tabs: new Set(), cols, rows, shownAt: 0, lastActivity: 0
     };
     this.terminals.set(id, terminal);
-    terminalOpened(this.slots, { env });
+    terminalOpened(this.slots, env);
     pty.onData(data => this.output(terminal, data));
     pty.onExit(({ exitCode }) => this.exited(terminal, exitCode));
     const info = this.info(terminal);
@@ -412,7 +411,7 @@ export class PtyHost extends EventEmitter {
     return true;
   }
 
-  /** Closes every terminal whose creation environment has all these values (for example an account's CLAUDE_CONFIG_DIR) with reason `host`. */
+  /** Closes every terminal whose creation environment has all these values (for example the id of an account) with reason `host`. */
   closeWhere(match: Record<string, string>): number {
     const entries = Object.entries(match);
     if (!entries.length) return 0;
@@ -518,7 +517,7 @@ export class PtyHost extends EventEmitter {
     terminal.tabs.clear();
     terminal.mirror.dispose();
     this.terminals.delete(terminal.id);
-    terminalClosed(this.slots, { env: terminal.env });
+    terminalClosed(this.slots, terminal.env);
     const closed: ClosedInfo = { id: terminal.id, exit: { ...(terminal.exited?.code === undefined ? {} : { code: terminal.exited.code }), reason }, at: this.now() };
     this.closedJournal.push(closed);
     if (this.closedJournal.length > 200) this.closedJournal.shift();
@@ -526,7 +525,7 @@ export class PtyHost extends EventEmitter {
   }
 
   // -------------------------------------------------------------------------------------------------------------------------
-  // Frames, the mirror, and backpressure (part 3.5).
+  // Frames, the mirror, and backpressure.
 
   private tick(): void {
     for (const terminal of this.terminals.values()) {
@@ -782,7 +781,7 @@ export class PtyHost extends EventEmitter {
     this.control = session;
     this.daemonPort = session.daemonPort;
     if (previous && previous !== session) previous.socket.close(4001, 'replaced by a newer daemon');
-    // A daemon that connects to a pty host that kept its terminals takes their quota slots again (part 3.6).
+    // A daemon that connects to a pty host that kept its terminals takes their quota slots again.
     this.slots.rebuild();
     socket.send(JSON.stringify({ type: 'ready', terminals: this.list().length }));
   }
@@ -834,11 +833,11 @@ export class PtyHost extends EventEmitter {
       case 'settings': return this.updateSettings((message.settings ?? {}) as Partial<PtySettings>);
       case 'reserveSlot': {
         const limit = typeof message.limit === 'number' && Number.isInteger(message.limit) ? message.limit : 2;
-        const slot = this.slots.reserve(text('configDir'), limit);
-        return slot ? { slot, variable: quotaSlotVariable } : {};
+        const slot = this.slots.reserve(text('account'), limit);
+        return slot ? { slot } : {};
       }
       case 'releaseSlot': this.slots.release(text('slot')); return {};
-      case 'slotCount': return { count: this.slots.size(text('configDir')) };
+      case 'slotCount': return { count: this.slots.size(text('account')) };
       case 'status': return { pid: process.pid, port: this.hostPort, protocol: ptyProtocolVersion, version: this.version, terminals: this.terminals.size, settings: this.settings };
       case 'shutdown':
         setImmediate(() => void this.stop());

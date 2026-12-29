@@ -22,8 +22,8 @@ function fakeCli(directory, name) {
   return file;
 }
 
-// The Terminals page against a real pty host (docs/specs/2026-12-12-standalone-web-design.md parts 3.3 and 3.5): a ticket from the
-// daemon, a real WebSocket to port Q, the screen and live output in xterm.js, and the paste rules. jsdom has no layout, so sizes and
+// The Terminals page against a real pty host: a ticket from the
+// daemon, a real WebSocket to the pty host, the screen and live output in xterm.js, and the paste rules. jsdom has no layout, so sizes and
 // anything drawn are not covered.
 
 // The library the daemon's loader picks (@lydell/node-pty, then node-pty).
@@ -37,7 +37,7 @@ describe('the Terminals page', { skip }, () => {
     work = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-page-work-')));
     mkdirSync(join(work, 'one'));
     mkdirSync(join(work, 'two'));
-    await new DaemonSettings({ dataFolder: data }).set('xdevAi.claudeExecutable', fakeCli(bin, 'claude'));
+    await new DaemonSettings({ dataFolder: data }).set('claudeExecutable', fakeCli(bin, 'claude'));
     daemon = await startDaemon({ data, port: 0, log: () => {} });
     key = readFileSync(join(data, 'daemon.key'));
   });
@@ -61,7 +61,7 @@ describe('the Terminals page', { skip }, () => {
     page.close();
   });
 
-  test('a terminal opens as a tab, attaches with a ticket on port Q, shows its screen, and takes a paste with the end mark removed', async () => {
+  test('a terminal opens as a tab, attaches with a ticket, shows its screen, and takes a paste with the end mark removed', async () => {
     const opened = await daemon.terminals.open(cliOptions('echo', ['page']));
     const page = await open();
     await until(() => page.window.document.querySelector('[role="tab"], .ws-tab'), 'the tab');
@@ -71,8 +71,8 @@ describe('the Terminals page', { skip }, () => {
     await until(() => page.sockets.some(socket => socket.address.includes('/term/')), 'the terminal stream');
     const stream = page.sockets.find(socket => socket.address.includes('/term/'));
     assert.equal(stream.address, `ws://127.0.0.1:${daemon.terminals.port}/term/${encodeURIComponent(opened.id)}`);
-    assert.equal(stream.protocols[0], 'xdev.v1');
-    assert.match(stream.protocols[1], /^xdev\.ticket\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
+    assert.equal(stream.protocols[0], 'xdev-agents.v1');
+    assert.match(stream.protocols[1], /^xdev-agents\.ticket\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
     assert.equal(stream.refused, undefined, 'the pty host took the ticket and the origin');
 
     // The mirror's screen comes first, then the live output: the fake CLI prints "ready" and its arguments.
@@ -120,13 +120,11 @@ describe('the Terminals page', { skip }, () => {
     page.close();
   });
 
-  test('Accounts: open a terminal in a folder of a project; a bypass session needs trust and asks once more', async () => {
+  test('Accounts: open a terminal in a project; a bypass session needs trust and asks once more', async () => {
     await daemon.accounts.add({ provider: 'claude', name: 'Work' });
-    const workspace = join(work, 'team.code-workspace');
-    writeFileSync(workspace, JSON.stringify({ folders: [{ path: 'one' }, { path: 'two' }] }));
-    await daemon.projects.add({ path: workspace });
-    const [{ folders }] = (await daemon.projects.list()).projects.filter(project => project.path === workspace);
-    assert.equal(folders.length, 2);
+    const project = join(work, 'two');
+    await daemon.projects.add({ path: join(work, 'one') });
+    await daemon.projects.add({ path: project });
 
     const page = await open();
     const accounts = async () => {
@@ -139,23 +137,20 @@ describe('the Terminals page', { skip }, () => {
     const openDialog = async () => {
       page.click(page.button('Open terminal'));
       await until(() => page.dialog(), 'the open dialog');
-      const select = await until(() => [...page.dialog().querySelectorAll('select')].find(item => [...item.options].some(option => option.value === workspace)), 'the project in the open dialog');
-      if (select.value !== workspace) {
-        select.value = workspace;
+      const select = await until(() => [...page.dialog().querySelectorAll('select')].find(item => [...item.options].some(option => option.value === project)), 'the project in the open dialog');
+      if (select.value !== project) {
+        select.value = project;
         select.dispatchEvent(new page.window.Event('change', { bubbles: true }));
       }
     };
     await accounts();
 
-    // Open: the project's two folders are offered; the second is chosen.
+    // Open: the second project is chosen.
     await openDialog();
-    const folder = await until(() => [...page.dialog().querySelectorAll('select')].find(select => [...select.options].some(option => option.value === folders[1])), 'the folder choice');
-    folder.value = folders[1];
-    folder.dispatchEvent(new page.window.Event('change', { bubbles: true }));
     page.click(page.button('Open terminal', page.dialog()));
     await until(() => !page.dialog() && /argv \[/.test(page.window.document.body.textContent), 'the terminal, shown on the Terminals page');
     const records = (await daemon.terminals.list()).records;
-    assert.ok(records.some(record => record.cwd === folders[1]), 'it started in the chosen folder');
+    assert.ok(records.some(record => record.cwd === project), 'it started in the chosen project');
 
     // Bypass in an untrusted project: said so, and not offered.
     page.click(page.button('Accounts'));
@@ -168,7 +163,7 @@ describe('the Terminals page', { skip }, () => {
     await until(() => !page.dialog(), 'the dialog closed');
 
     // Trusted: it asks once more, names the folder, and only then opens it with the bypass flag.
-    await daemon.projects.trust({ path: workspace, trusted: true, folders });
+    await daemon.projects.trust({ path: project, trusted: true });
     page.click(page.button('Terminals'));
     await until(() => page.window.document.querySelector('[role="tab"]'), 'the Terminals page');
     await accounts();

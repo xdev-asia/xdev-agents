@@ -2,15 +2,14 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
-import { defaultPort } from './paths';
+import { appName, commandName, defaultPort, serviceUnit } from '../names';
 
 /**
- * `xdev-ai service` (docs/specs/2026-12-23-service-install-design.md): a systemd unit of the person, so that the daemon starts with the
- * computer. Linux only. No administrator rights are used, and nothing is installed while the person's services end at sign-out.
+ * `xdev-agents service`: a systemd unit of the person, so that the daemon starts with the computer. Linux only. No administrator rights are
+ * used, and nothing is installed while the person's services end at sign-out.
  */
 
-export const serviceUnit = 'xdev-ai.service';
-const mark = '# Written by xdev-ai service install. `xdev-ai service remove` takes it away.';
+const mark = `# Written by ${commandName} service install. "${commandName} service remove" takes it away.`;
 
 export interface CommandResult { status: number | null; stdout: string; stderr: string }
 
@@ -29,7 +28,7 @@ export interface ServiceHost {
   systemd(): boolean;
   exists(path: string): boolean;
   run(command: string, args: string[], env: NodeJS.ProcessEnv): CommandResult;
-  /** How long the service manager of the person may take to come after linger was turned on. */
+  /** How long to wait for the service manager of the person after linger was turned on, and for a stopped daemon to end. */
   waitMs?: number;
 }
 
@@ -65,7 +64,7 @@ function word(text: string, argument = false): string {
 
 export function unitText({ node, main, data, port, env }: UnitFacts & { env: Record<string, string> }): string {
   return [
-    mark, '[Unit]', 'Description=xDev AI daemon', 'StartLimitIntervalSec=300', 'StartLimitBurst=5', '',
+    mark, '[Unit]', `Description=${appName} daemon`, 'StartLimitIntervalSec=300', 'StartLimitBurst=5', '',
     '[Service]', `ExecStart=${word(node)} ${word(main, true)} --data ${word(data, true)} --port ${port}`,
     ...Object.entries(env).map(([name, value]) => `Environment=${word(`${name}=${value}`)}`),
     // The terminals are children of the daemon that outlive it. A test run that is killed for its memory does not end the others.
@@ -141,7 +140,7 @@ const activity = (host: ServiceHost) => manage(host, 'is-active', serviceUnit).s
 /** How a person types a command to systemd here. */
 const typed = (host: ServiceHost, command: string, program = 'systemctl') => `${host.env.XDG_RUNTIME_DIR ? '' : `XDG_RUNTIME_DIR=/run/user/${host.uid} `}${program} --user ${command}`;
 /** The command that writes the unit again without changing what it starts. */
-const again = (unit: UnitFacts, folder: string) => `xdev-ai service install${unit.port === defaultPort ? '' : ` --port ${unit.port}`}${folder}`;
+const again = (unit: UnitFacts, folder: string) => `${commandName} service install${unit.port === defaultPort ? '' : ` --port ${unit.port}`}${folder}`;
 /** A folder as one argument for the shell. */
 const quoted = (path: string) => `'${path.replace(/'/g, `'\\''`)}'`;
 
@@ -205,21 +204,21 @@ export interface InstallOptions {
 
 /** Why the service cannot be installed on this computer, whatever the person says. */
 function refusal(host: ServiceHost): string | undefined {
-  if (host.platform !== 'linux') return 'xdev-ai service works on Linux only for now.';
-  if (/[\\/]_npx[\\/]/.test(host.main)) return 'npx keeps this program in a folder that npm may clear. Run npm install -g @xdev-asia/ai-web, then xdev-ai service install.';
-  if (!host.systemd()) return 'systemd does not run this computer, so xDev AI cannot be started by it.';
+  if (host.platform !== 'linux') return `${commandName} service works on Linux only for now.`;
+  if (/[\\/]_npx[\\/]/.test(host.main)) return `npx keeps this program in a folder that npm may clear. Run npm install -g ${commandName}, then ${commandName} service install.`;
+  if (!host.systemd()) return `systemd does not run this computer, so ${appName} cannot be started by it.`;
   if (/["'\\\u0000-\u001f]/.test(host.node)) return `systemd starts no program with a quote, a backslash or a tab in its path: ${host.node}.`;
   return undefined;
 }
 
-/** Turns linger on when the person says yes; true when it did. Without it the service would end at sign-out, with its terminals and steps. */
+/** Turns linger on when the person says yes; true when it did. Without it the service would end at sign-out, with its terminals. */
 async function allowWithoutSignIn(host: ServiceHost, { confirm, folder = '' }: InstallOptions): Promise<boolean> {
   if (lingers(host)) return false;
   const command = `loginctl enable-linger ${host.user}`;
-  const agreed = await confirm?.(`Your services run only while you are signed in. For xDev AI to start with the computer, they must run while nobody is signed in (“linger”).
-The daemon then works with the sign-ins and tokens in its data folder while you are away, and carries out what people approve on the operations web where you turned that on.
+  const agreed = await confirm?.(`Your services run only while you are signed in. For ${appName} to start with the computer, they must run while nobody is signed in (“linger”).
+The daemon then works with the sign-ins and tokens in its data folder while you are away.
 Turn it on with ${command}? [y/N] `);
-  if (!agreed) throw new Error(`Nothing was installed: without it, xDev AI would stop when you sign out. To allow it, run ${command}, then xdev-ai service install${folder} again.`);
+  if (!agreed) throw new Error(`Nothing was installed: without it, ${appName} would stop when you sign out. To allow it, run ${command}, then ${commandName} service install${folder} again.`);
   const done = host.run('loginctl', ['enable-linger', host.user], host.env);
   if (done.status !== 0) throw new Error(`Nothing was installed: ${command} was refused (${done.stderr.trim() || `status ${done.status}`}). Ask an administrator to run sudo ${command}.`);
   return true;
@@ -246,10 +245,10 @@ export async function installService(host: ServiceHost, options: InstallOptions)
     return;
   }
   const before = unitNow(host), known = before === undefined ? undefined : readUnit(before);
-  if (before !== undefined && !before.startsWith(mark)) throw new Error(`${file} was not written by xdev-ai, so it is left as it is. Move it away first.`);
+  if (before !== undefined && !before.startsWith(mark)) throw new Error(`${file} was not written by ${commandName}, so it is left as it is. Move it away first.`);
   // systemd does not start a unit that runs, and the daemon of the other folder would belong to a unit that names this one.
   if (known && known.data !== data && activity(host) === 'active') {
-    throw new Error(`The service runs the daemon of another data folder: ${known.data}. There is one service for each person. Stop that daemon first: xdev-ai stop --data ${quoted(known.data)}`);
+    throw new Error(`The service runs the daemon of another data folder: ${known.data}. There is one service for each person. Stop that daemon first: ${commandName} stop --data ${quoted(known.data)}`);
   }
   const allowed = await allowWithoutSignIn(host, options);
   try {
@@ -276,31 +275,31 @@ export async function installService(host: ServiceHost, options: InstallOptions)
     try {
       uses = await options.start(() => startService(host, facts, folder));
     } catch (error) {
-      throw new Error(`The service is installed (${file}), but its daemon did not start. ${(error as Error).message}\nWhat systemd says: ${typed(host, `status ${serviceUnit}`)}. To take the service away: xdev-ai service remove`);
+      throw new Error(`The service is installed (${file}), but its daemon did not start. ${(error as Error).message}\nWhat systemd says: ${typed(host, `status ${serviceUnit}`)}. To take the service away: ${commandName} service remove`);
     }
   }
-  out(`xDev AI starts with the computer from now on: port ${port}, data folder ${data} (${file}).\n`);
-  if (uses !== port) out(`Another program holds port ${port} now, so the daemon runs on port ${uses} until its next start. To choose another port: xdev-ai service install --port <port>${folder}\n`);
+  out(`${appName} starts with the computer from now on: port ${port}, data folder ${data} (${file}).\n`);
+  if (uses !== port) out(`Another program holds port ${port} now, so the daemon runs on port ${uses} until its next start. To choose another port: ${commandName} service install --port <port>${folder}\n`);
   const changes = known ? ([['port', known.port, port], ['data folder', known.data, data], ['program', known.main, host.main], ['Node.js', known.node, host.node]] as const).filter(([, was, is]) => was !== is) : [];
   if (changes.length) out(`Changed: ${changes.map(([what, was, is]) => `${what} ${was} is now ${is}`).join('; ')}.\n`);
   for (const name of secret) {
     out(`${name} holds a user name or a password, so it was not copied into the service. To add it: ${typed(host, `edit ${serviceUnit}`)}, with the lines [Service] and Environment="${name}=…", where a % is written %%.\n`);
   }
-  if (secret.length) out(`Then close the file that this makes, since other users of the computer can read it: chmod 600 ${quoted(join(editsFolder(host), 'override.conf'))}. It counts after xdev-ai stop${folder} and xdev-ai start${folder}.\n`);
+  if (secret.length) out(`Then close the file that this makes, since other users of the computer can read it: chmod 600 ${quoted(join(editsFolder(host), 'override.conf'))}. It counts after ${commandName} stop${folder} and ${commandName} start${folder}.\n`);
   if (host.env.SSH_AUTH_SOCK) out('The service does not have the SSH agent of this shell (SSH_AUTH_SOCK): a push with a key that needs the agent can fail.\n');
   if (running === undefined) return;
   if (Number(manage(host, 'show', serviceUnit, '-p', 'MainPID', '--value').stdout) === running) {
-    out(before === text ? 'Its daemon runs already, and nothing changed.\n' : `Its daemon goes on as it is. What changed counts after xdev-ai stop${folder} and xdev-ai start${folder}; terminals keep running.\n`);
+    out(before === text ? 'Its daemon runs already, and nothing changed.\n' : `Its daemon goes on as it is. What changed counts after ${commandName} stop${folder} and ${commandName} start${folder}; terminals keep running.\n`);
     return;
   }
-  out(`The daemon that runs now goes on as it is. The service takes over at the next start of the computer, or when you run xdev-ai stop --terminals${folder} (it ends every terminal and working step) and xdev-ai start${folder}.\n`);
+  out(`The daemon that runs now goes on as it is. The service takes over at the next start of the computer, or when you run ${commandName} stop --terminals${folder} (it ends every terminal) and ${commandName} start${folder}.\n`);
 }
 
 export function removeService(host: ServiceHost, out: (text: string) => void): void {
-  if (host.platform !== 'linux') throw new Error('xdev-ai service works on Linux only for now.');
+  if (host.platform !== 'linux') throw new Error(`${commandName} service works on Linux only for now.`);
   const file = unitFile(host), text = unitNow(host);
-  if (text === undefined) { out('The xDev AI service is not installed.\n'); return; }
-  if (!text.startsWith(mark)) throw new Error(`${file} was not written by xdev-ai, so it is left as it is.`);
+  if (text === undefined) { out(`The ${appName} service is not installed.\n`); return; }
+  if (!text.startsWith(mark)) throw new Error(`${file} was not written by ${commandName}, so it is left as it is.`);
   const answers = manage(host, 'show', '-p', 'Version').status === 0, passing = passingFile(host);
   if (answers) {
     if (activity(host) === 'active') {
@@ -316,7 +315,7 @@ export function removeService(host: ServiceHost, out: (text: string) => void): v
   } else rmSync(join(dirname(file), 'default.target.wants', serviceUnit), { force: true });
   rmSync(file, { force: true });
   if (answers) manage(host, 'daemon-reload');
-  out('xDev AI no longer starts with the computer. A daemon that runs goes on until xdev-ai stop.\n');
+  out(`${appName} no longer starts with the computer. A daemon that runs goes on until ${commandName} stop.\n`);
   if (edits(host).length) out(`What you added to the service yourself is still there, and a new install would use it: ${edits(host).map(quoted).join(', ')}\n`);
   out(`Your services may still run while nobody is signed in. If nothing else needs that: loginctl disable-linger ${host.user}\n`);
 }
@@ -335,10 +334,10 @@ export function serviceLine(host: ServiceHost, data: string, folder = '', runnin
   if (host.platform !== 'linux') return undefined;
   const found = serviceState(host);
   // Where it could not be installed, nothing is offered.
-  if (found.state === 'none') return refusal(host) ? undefined : `It does not start with the computer. To change that: xdev-ai service install${folder}.`;
-  if (found.state === 'foreign') return `${found.file} was not written by xdev-ai, so nothing is known of its service.`;
+  if (found.state === 'none') return refusal(host) ? undefined : `It does not start with the computer. To change that: ${commandName} service install${folder}.`;
+  if (found.state === 'foreign') return `${found.file} was not written by ${commandName}, so nothing is known of its service.`;
   if (found.unit.data !== data) {
-    return `The service starts with another data folder: ${found.unit.data}. To have it start this one: xdev-ai stop --data ${quoted(found.unit.data)}, then xdev-ai service install --data ${quoted(data)}`;
+    return `The service starts with another data folder: ${found.unit.data}. To have it start this one: ${commandName} stop --data ${quoted(found.unit.data)}, then ${commandName} service install --data ${quoted(data)}`;
   }
   if (found.state === 'gone') return `The service cannot start: ${found.missing} is gone. Install it again: ${again(found.unit, folder)}`;
   if (found.state === 'signed-in') return `The service ends when you sign out, and starts only when you sign in. To change that: loginctl enable-linger ${host.user}`;

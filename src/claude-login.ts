@@ -1,19 +1,25 @@
+import { appName, variables } from './names';
+
+const cli = `"$${variables.cliPath}"`;
+const settings = `"$${variables.claudeSettings}"`;
+
+/** What the sign-in terminal of a Claude account runs outside Windows: sign in, check it, then open Claude Code with that account. */
 export const claudeLoginScript = `
 printf '%s\\n' 'Open the login URL printed below in your browser. Return to this terminal and paste the code if prompted.'
-"$XDEV_AI_CLI_PATH" auth login --claudeai
+${cli} auth login --claudeai
 login_status=$?
 if [ "$login_status" -eq 0 ]; then
-  if "$XDEV_AI_CLI_PATH" auth status --text >/dev/null 2>&1; then
-    printf '%s\\n' 'Signed in. Opening Claude Code with this xDev AI profile.'
-    if [ -n "$XDEV_AI_CLAUDE_QUOTA_SETTINGS" ]; then
-      exec "$XDEV_AI_CLI_PATH" --settings "$XDEV_AI_CLAUDE_QUOTA_SETTINGS"
+  if ${cli} auth status --text >/dev/null 2>&1; then
+    printf '%s\\n' 'Signed in. Opening Claude Code with this ${appName} account.'
+    if [ -n ${settings} ]; then
+      exec ${cli} --settings ${settings}
     fi
-    exec "$XDEV_AI_CLI_PATH"
+    exec ${cli}
   fi
-  printf '%s\\n' 'Claude Code did not confirm sign-in for this profile.'
+  printf '%s\\n' 'Claude Code did not confirm sign-in for this account.'
 else
   printf '\\nClaude Code sign-in exited with status %s. See the error above.\\n' "$login_status"
 fi
-printf '%s\\n' 'Retry with: "$XDEV_AI_CLI_PATH" auth login --claudeai' 'Check status with: "$XDEV_AI_CLI_PATH" auth status --text'
+printf '%s\\n' 'Retry with: ${cli} auth login --claudeai' 'Check status with: ${cli} auth status --text'
 exec /bin/sh -i
 `;

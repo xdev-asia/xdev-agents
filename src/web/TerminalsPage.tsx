@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Button, EmptyState, PageHeader, TabStrip, Tag, type TabItem } from '@xdev-asia/ui';
-import type { PublicTerminalInfo, TerminalsAnswer } from '../api-types';
+import type { PublicTerminalInfo, TerminalsAnswer } from './api-types';
 import { Boundary, ConfirmDialog, Loaded, notify, useApi, useLoad, type ConfirmRequest } from './common';
 import { TerminalView } from './TerminalView';
+import type { TerminalSize } from './terminal-stream';
 
 export type EventsListener = (event: Record<string, unknown>) => void;
 
@@ -20,6 +21,8 @@ export function TerminalsPage({ selected, onSelect, subscribe, onOpenAccounts }:
   const { state, reload } = useLoad(() => api.get<TerminalsAnswer>('/api/terminals'), []);
   const [unread, setUnread] = useState<ReadonlySet<string>>(new Set());
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  // The list has the size from when it was read; the view knows the one of now.
+  const [resized, setResized] = useState<TerminalSize & { terminal: string }>();
   const shown = state.status === 'ready' ? (state.data.terminals.find(terminal => terminal.id === selected) ?? state.data.terminals[0])?.id : undefined;
 
   useEffect(() => subscribe(event => {
@@ -65,6 +68,7 @@ export function TerminalsPage({ selected, onSelect, subscribe, onOpenAccounts }:
             );
           }
           const current = terminals.find(terminal => terminal.id === shown) ?? terminals[0];
+          const size = resized?.terminal === current.id ? resized : current;
           const tabs: TabItem[] = terminals.map(terminal => ({
             id: terminal.id, name: terminal.name, state: terminal.exited ? 'exited' : 'idle', unread: unread.has(terminal.id)
           }));
@@ -76,12 +80,12 @@ export function TerminalsPage({ selected, onSelect, subscribe, onOpenAccounts }:
               />
               <div className="app-term-head">
                 <span className="app-tags">
-                  <Tag>{`${current.cols} × ${current.rows}`}</Tag>
+                  <Tag>{`${size.cols} × ${size.rows}`}</Tag>
                   {current.exited ? <Tag tone="warn">Ended</Tag> : null}
                 </span>
                 <Button size="sm" variant="secondary" icon="close" onClick={() => askClose(current)}>Close terminal</Button>
               </div>
-              <Boundary key={current.id} what="terminal view"><TerminalView terminal={current} /></Boundary>
+              <Boundary key={current.id} what="terminal view"><TerminalView terminal={current} onSize={setResized} /></Boundary>
             </div>
           );
         }}

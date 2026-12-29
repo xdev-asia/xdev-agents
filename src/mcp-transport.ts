@@ -4,18 +4,14 @@ import type { AddressInfo } from 'node:net';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { appName, commandName } from './names';
 
 const host = '127.0.0.1';
-// Large enough for a shared artifact (a design or a report) sent in one tool call. The token is checked before the body is read.
+// The token is checked before the body is read.
 const maxRequestBytes = 1024 * 1024;
 
-/** Who made the call. `review` is true for a Remote SDLC Review session, which holds its own token. */
-export interface McpCaller {
-  review: boolean;
-}
-
 export interface McpTool extends Tool {
-  run(args: Record<string, unknown>, signal: AbortSignal, caller: McpCaller): unknown | Promise<unknown>;
+  run(args: Record<string, unknown>, signal: AbortSignal): unknown | Promise<unknown>;
 }
 
 export interface McpConnection {
@@ -49,12 +45,10 @@ async function readRequest(request: IncomingMessage, response: ServerResponse): 
 }
 
 export interface McpOptions {
-  /** A fixed loopback port so client configuration survives restarts. 0 or absent picks a free port. */
+  /** A fixed loopback port. 0 or absent picks a free port. */
   port?: number;
-  /** A saved 64-character hex token. Absent creates a new token for this session. */
+  /** A saved 64-character hex token. Absent creates a new token. */
   token?: string;
-  /** Tokens of Remote SDLC Review sessions, read on every request. Entries that are not 64 hex characters are ignored. */
-  reviewTokens?: () => readonly string[];
 }
 
 export function newMcpToken(): string {
@@ -81,7 +75,7 @@ export function unknownArguments(tool: Pick<Tool, 'name' | 'inputSchema'>, args:
 export async function startMcp(version: string, tools: readonly McpTool[], options: McpOptions = {}): Promise<McpConnection> {
   const port = options.port ?? 0;
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw new Error('Use an MCP port from 0 to 65535.');
-  if (options.token !== undefined && !validMcpToken(options.token)) throw new Error('The saved MCP token is not valid. Rotate it.');
+  if (options.token !== undefined && !validMcpToken(options.token)) throw new Error('The saved MCP token is not valid.');
   const lifecycle = new AbortController();
   const authorization = `Bearer ${options.token ?? newMcpToken()}`;
   const credential = Buffer.from(authorization);
@@ -106,18 +100,10 @@ export async function startMcp(version: string, tools: readonly McpTool[], optio
       return;
     }
     const supplied = Buffer.from(request.headers.authorization ?? '');
-    const matches = (expected: Buffer) => supplied.length === expected.length && timingSafeEqual(supplied, expected);
-    // Every candidate is compared, so the time does not tell which one matched.
-    const main = matches(credential);
-    let review = false;
-    for (const candidate of options.reviewTokens?.() ?? []) {
-      if (validMcpToken(candidate) && matches(Buffer.from(`Bearer ${candidate}`))) review = true;
-    }
-    if (!main && !review) {
-      response.writeHead(401, { 'WWW-Authenticate': 'Bearer realm="xDev AI"' }).end();
+    if (supplied.length !== credential.length || !timingSafeEqual(supplied, credential)) {
+      response.writeHead(401, { 'WWW-Authenticate': `Bearer realm="${appName}"` }).end();
       return;
     }
-    const caller: McpCaller = { review: !main && review };
     if (request.method !== 'POST') {
       response.writeHead(405, { Allow: 'POST' }).end();
       return;
@@ -126,22 +112,22 @@ export async function startMcp(version: string, tools: readonly McpTool[], optio
     if (response.headersSent || response.destroyed || lifecycle.signal.aborted) return;
     const disconnected = new AbortController();
     response.once('close', () => disconnected.abort());
-    const server = new Server({ name: 'xdev-ai', version }, { capabilities: { tools: {} } });
+    const server = new Server({ name: commandName, version }, { capabilities: { tools: {} } });
     const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
     server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: definitions }));
     server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
       const tool = tools.find(candidate => candidate.name === params.name);
       try {
-        if (!tool) throw new Error('Unknown xDev AI tool.');
+        if (!tool) throw new Error(`Unknown ${appName} tool.`);
         const args = params.arguments ?? {};
         const unknown = unknownArguments(tool, args);
         if (unknown) throw new Error(unknown);
         const requestSignal = AbortSignal.any([lifecycle.signal, disconnected.signal, signal]);
         requestSignal.throwIfAborted();
-        const result = await tool.run(args, requestSignal, caller);
+        const result = await tool.run(args, requestSignal);
         return { content: [{ type: 'text', text: JSON.stringify(result) }] };
       } catch (error) {
-        return { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'xDev AI tool failed.' }] };
+        return { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'The tool failed.' }] };
       }
     });
     try {
@@ -153,13 +139,10 @@ export async function startMcp(version: string, tools: readonly McpTool[], optio
   }
 
   await new Promise<void>((resolve, reject) => {
-    const failed = (error: NodeJS.ErrnoException) => reject(error.code === 'EADDRINUSE'
-      ? Object.assign(new Error(`Port ${port} is in use, perhaps by xDev AI MCP in another window. Stop it there or change xdevAi.mcp.port.`), { code: 'EADDRINUSE' })
-      : error);
-    listener.once('error', failed);
+    listener.once('error', reject);
     listener.listen(port, host, () => {
       authority = `${host}:${(listener.address() as AddressInfo).port}`;
-      listener.off('error', failed);
+      listener.off('error', reject);
       resolve();
     });
   });

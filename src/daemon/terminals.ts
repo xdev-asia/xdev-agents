@@ -1,26 +1,24 @@
 /**
- * The daemon's terminals (docs/specs/2026-12-12-standalone-web-design.md, parts 3.1, 3.2, 3.5, 3.10): at daemon start it finds or
- * starts the detached pty host of the data folder (pty-client.ts `ensurePtyHost`), proves itself with daemon.key, and serves the
- * terminals API of http.ts: open, list, ticket, close, resize. Terminal output never passes here; the shell attaches to port Q
- * with a single-use ticket. The pty host's events go to the shell's `events` channel on /ws.
+ * The daemon's terminals: at daemon start it finds or starts the detached pty host of the data folder (pty-client.ts
+ * `ensurePtyHost`), proves itself with daemon.key, and serves the terminals API of http.ts: open, list, ticket, close, resize.
+ * Terminal output never passes here; the page attaches to the pty host's own port with a single-use ticket. The pty host's events
+ * go to the `events` channel of the page on /ws.
  *
- * Terminal records (part 3.2, "When a terminal is forgotten"): a record is kept in `state/terminals.json` while its terminal is
- * open, removed when the terminal ends with `user`, `process`, or `host`, and kept when it ends with `shutdown` (the pty host
- * stopped), so that a later start can reopen it.
+ * Terminal records: a record is kept in `state/terminals.json` while its terminal is open, removed when the terminal ends with
+ * `user`, `process`, or `host`, and kept when it ends with `shutdown` (the pty host stopped), until the next pty host serves.
  */
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { HostTerminals, TerminalClosed, TerminalHandle } from '../host';
-import { emitter } from '../host-event';
-import { terminalIdVariable } from '../terminal-restore';
+import { variables } from '../names';
 import { writePrivateFile } from './private-file';
 import { ensurePtyHost, PtyTerminals, type PtyControlEvent, type PtyControlRequests, type PtyHostClient } from './pty-client';
 import type { OpenRequest, TerminalInfo } from './pty-host';
+import type { TerminalClosed, TerminalEnv } from './pty-protocol';
 
 export const terminalRecordsFile = join('state', 'terminals.json');
 
-/** A terminal as the page sees it: without its environment, which can hold tokens (MCP, API keys). */
+/** A terminal as the page sees it: without its environment, which can hold tokens. */
 export type PublicTerminalInfo = Omit<TerminalInfo, 'env'>;
 
 export function publicInfo(info: TerminalInfo): PublicTerminalInfo {
@@ -38,7 +36,7 @@ export interface TerminalRecord {
   shellPath: string;
   shellArgs: string[];
   cwd?: string;
-  /** `XDEV_AI_TERMINAL_ID` when the terminal has one: the stable key of an AI terminal (part 3.2). */
+  /** The id the terminal was given in its environment, when it has one: it stays the same when the terminal is opened again. */
   terminalId?: string;
   opened: string;
 }
@@ -56,8 +54,11 @@ export interface DaemonTerminalsOptions {
   /** The pty host's program; `dist/daemon/pty-host-main.js` by default. */
   script?: string;
   args?: string[];
-  /** The port a pty host that is started now listens on; 0, or without it, a free one. One that runs keeps its port. */
-  hostPort?(): number;
+  /**
+   * The port a pty host that is started now listens on; 0, or without it, a free one, and with `orFree` also when the port is busy.
+   * One that runs keeps its port.
+   */
+  hostPort?(): { port: number; orFree?: boolean };
 }
 
 export type TerminalsEvent =
@@ -114,7 +115,7 @@ export class DaemonTerminals {
   private readonly file: string;
   /** Why there is no pty host: the last try to reach or start it failed, or it ended. Undefined while one is tried and once it runs. */
   problem: string | undefined;
-  /** Sends a message on the shell's `events` channel; the daemon sets it. */
+  /** Sends a message on the page's `events` channel; the daemon sets it. */
   onEvent: ((event: TerminalsEvent) => void) | undefined;
 
   constructor(private readonly options: DaemonTerminalsOptions) {
@@ -128,34 +129,15 @@ export class DaemonTerminals {
     await this.connection();
   }
 
-  /** Port Q while the daemon holds a control connection to the pty host. */
+  /** The pty host's port while the daemon holds a control connection to the pty host. */
   get port(): number | undefined {
     return this.client?.connected ? this.client.port : undefined;
   }
 
-  private readonly openedEvent = emitter<TerminalHandle>();
-  private readonly closedEvent = emitter<TerminalClosed>();
-
-  /** The terminals of the pty host for the core of a project. It can be taken before the pty host runs; `open` then says why it cannot. */
-  readonly host: HostTerminals = {
-    open: options => {
-      if (!this.terminals || !this.client?.connected) throw new TerminalsError(503, `The terminals are not available${this.problem ? `: ${this.problem}` : '.'}`);
-      return this.terminals.open(options);
-    },
-    list: () => this.terminals?.list() ?? [],
-    find: id => this.terminals?.find(id),
-    envOf: id => this.terminals?.envOf(id),
-    closeWhere: match => this.terminals?.closeWhere(match) ?? 0,
-    show: (id, preserveFocus) => {
-      this.terminals?.show(id, preserveFocus);
-      if (!preserveFocus) this.onShow?.(id);
-    },
-    sendText: (id, text) => this.terminals?.sendText(id, text),
-    onDidOpen: this.openedEvent.event,
-    onDidClose: this.closedEvent.event
-  };
-  /** Brings a terminal to the front of the page; the daemon sets it. */
-  onShow: ((terminal: string) => void) | undefined;
+  /** The environment an open terminal was started with. */
+  envOf(terminal: string): TerminalEnv | undefined {
+    return this.terminals?.envOf(terminal);
+  }
 
   async list(): Promise<{ terminals: PublicTerminalInfo[]; records: TerminalRecord[] }> {
     const { terminals } = await this.request('list', {});
@@ -167,13 +149,13 @@ export class DaemonTerminals {
     const client = await this.connection();
     let info: TerminalInfo;
     try {
-      info = await this.terminals!.openAndWait(request);
+      info = await this.terminals!.open(request);
     } catch (error) {
       throw refusal(error);
     }
     // A CLI that ended at once is closed already and leaves no record.
     if (this.terminals!.find(info.id)) {
-      const terminalId = request.env?.[terminalIdVariable];
+      const terminalId = request.env?.[variables.terminalId];
       this.records.push({
         id: info.id, ptyHost: client.pid, name: info.name, shellPath: request.shellPath, shellArgs: request.shellArgs ?? [], ...(request.cwd ? { cwd: request.cwd } : {}),
         ...(typeof terminalId === 'string' ? { terminalId } : {}), opened: new Date().toISOString()
@@ -183,7 +165,7 @@ export class DaemonTerminals {
     return publicInfo(info);
   }
 
-  /** A ticket for one tab of one shell session to attach to `terminal` on port Q: good once, for 30 seconds. */
+  /** A ticket for one tab of one session of the page to attach to `terminal` at the pty host: good once, for 30 seconds. */
   async ticket(terminal: unknown, tab: unknown, session: string): Promise<{ terminal: string; ticket: string; port: number }> {
     if (typeof terminal !== 'string' || !terminal) throw new TerminalsError(400, 'terminal is required.');
     if (typeof tab !== 'string' || !/^[A-Za-z0-9_.-]{1,80}$/.test(tab)) throw new TerminalsError(400, 'tab must be 1 to 80 letters, digits, dots, dashes, or underscores.');
@@ -199,14 +181,14 @@ export class DaemonTerminals {
     return result;
   }
 
-  /** Closes every terminal whose creation environment holds all these values (an account's config directory) with reason `host`. */
+  /** Closes every terminal whose creation environment holds all these values (the id of an account) with reason `host`. */
   async closeWhere(env: Record<string, string>): Promise<number> {
     return (await this.request('closeWhere', { env })).closed;
   }
 
   /** A quota slot of the pty host's registry for a Claude account, or none when the account's terminals hold `limit` already. */
-  async reserveSlot(configDir: string, limit: number): Promise<string | undefined> {
-    return (await this.request('reserveSlot', { configDir, limit })).slot;
+  async reserveSlot(account: string, limit: number): Promise<string | undefined> {
+    return (await this.request('reserveSlot', { account, limit })).slot;
   }
 
   /** Gives back a slot whose terminal did not open. */
@@ -220,7 +202,7 @@ export class DaemonTerminals {
     await this.request('resize', { terminal, cols: cols as number, rows: rows as number });
   }
 
-  /** Ends the terminal streams of a shell session that ended (sign-out); the terminals keep running. */
+  /** Ends the terminal streams of a session that ended (sign-out); the terminals keep running. */
   async closeSession(session: string): Promise<void> {
     if (!this.client?.connected) return;
     await this.client.request('closeSession', { session }).catch(() => undefined);
@@ -268,8 +250,8 @@ export class DaemonTerminals {
   private async connect(): Promise<PtyHostClient> {
     this.problem = undefined;
     let client: PtyHostClient;
-    const hostPort = this.options.hostPort?.() ?? 0;
-    const args = [...(this.options.args ?? []), ...(hostPort ? ['--port', String(hostPort)] : [])];
+    const { port, orFree } = this.options.hostPort?.() ?? { port: 0 };
+    const args = [...(this.options.args ?? []), ...(port ? ['--port', String(port), ...(orFree ? ['--or-free'] : [])] : [])];
     try {
       client = await ensurePtyHost({ dataFolder: this.options.dataFolder, key: this.options.key, daemonPort: this.daemonPort, script: this.options.script, args });
     } catch (error) {
@@ -287,7 +269,6 @@ export class DaemonTerminals {
       if (this.terminals) await this.terminals.sync(client);
       else {
         this.terminals = new PtyTerminals(client);
-        this.terminals.onDidOpen(handle => this.openedEvent.fire(handle));
         this.terminals.onDidClose(closed => this.closed(closed));
         await this.terminals.sync();
       }
@@ -309,15 +290,12 @@ export class DaemonTerminals {
   /**
    * After a daemon start or a reconnect. A record of this pty host whose terminal it closed meanwhile with `user`, `process`, or
    * `host` is removed; one it closed with `shutdown` stays. A record of a pty host that is gone (another process serves now) is
-   * pruned: its terminal ended with `shutdown` when that pty host stopped, and this is the next start that part 3.5 speaks of.
+   * pruned: its terminal ended with `shutdown` when that pty host stopped.
    */
   private async reconcile(client: PtyHostClient): Promise<void> {
     const { terminals, closed } = await client.request('list');
     const open = new Set(terminals.map(terminal => terminal.id));
     const before = this.records.length;
-    // TODO(step D, spec phase 1 check 8): reopen these records before pruning them (Claude with `--resume <id>`, Codex with
-    // `resume --last`, Gemini without session arguments, through terminal-restore.ts); that needs profileId and sessionId in the
-    // record, which come with the accounts (check 14).
     this.records = this.records.filter(record => {
       if (record.ptyHost !== client.pid) return false;
       if (open.has(record.id)) return true;
@@ -336,7 +314,6 @@ export class DaemonTerminals {
 
   private closed({ handle, exit }: TerminalClosed): void {
     this.onEvent?.({ type: 'terminal.closed', terminal: handle.id, exit });
-    this.closedEvent.fire({ handle, exit });
     if (exit.reason === 'shutdown') return;
     const before = this.records.length;
     this.records = this.records.filter(record => record.id !== handle.id);

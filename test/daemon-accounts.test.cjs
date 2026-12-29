@@ -1,12 +1,11 @@
-// The daemon's Accounts and quota API (docs/specs/2026-12-12-standalone-web-design.md, parts 3.5 to 3.8, phase 1 check 14 and the
-// account half of check 12): accounts in the same folders as TerminalProfiles, a Claude quota read from the snapshot file, an account's
+// The daemon's Accounts and quota API: accounts in the same folders as TerminalProfiles, a Claude quota read from the snapshot file, an account's
 // terminals closed before it is removed, a CLI opened through terminalLaunch in the pty host, and at most `terminalsPerAccount`
 // Claude terminals with the quota status line, only in a trusted folder.
 const assert = require('node:assert/strict');
 const { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
 const { request } = require('node:http');
 const { tmpdir } = require('node:os');
-const { join, sep } = require('node:path');
+const { basename, join, sep } = require('node:path');
 const { test, describe } = require('node:test');
 
 const harness = require(join(__dirname, '..', 'e2e', 'pty-harness.cjs'));
@@ -41,7 +40,7 @@ function call(port, path, { method = 'GET', headers = {}, body } = {}) {
   });
 }
 
-/** `xdev-ai open` and the shell's trade: a session secret for this daemon. */
+/** `xdev-agents open` and the shell's trade: a session secret for this daemon. */
 async function signIn(port, key) {
   const client = token();
   const hello = await call(port, '/local/hello', { method: 'POST', body: { challenge: client } });
@@ -65,7 +64,7 @@ function shell(port, secret) {
     terminals: () => call(port, '/api/terminals', { headers }),
     close: terminal => post('/api/terminals/close', { terminal }),
     events() {
-      const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, ['xdev.v1', `xdev.auth.${secret}`], { origin });
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, ['xdev-agents.v1', `xdev-agents.auth.${secret}`], { origin });
       const messages = [];
       socket.on('message', data => messages.push(JSON.parse(String(data))));
       return new Promise((resolve, reject) => {
@@ -106,9 +105,9 @@ function fakeCli(directory, name) {
 async function start({ perAccount } = {}) {
   const data = folder(), bin = folder(), work = folder();
   const settings = new DaemonSettings({ dataFolder: data });
-  await settings.set('xdevAi.claudeExecutable', fakeCli(bin, 'claude'));
-  await settings.set('xdevAi.codexExecutable', fakeCli(bin, 'codex'));
-  if (perAccount !== undefined) await settings.set('xdevAi.quotaCapture.terminalsPerAccount', perAccount);
+  await settings.set('claudeExecutable', fakeCli(bin, 'claude'));
+  await settings.set('codexExecutable', fakeCli(bin, 'codex'));
+  if (perAccount !== undefined) await settings.set('quota.terminalsPerAccount', perAccount);
   const daemon = await startDaemon({ data, port: 0, log: () => {} });
   const page = shell(daemon.port, (await signIn(daemon.port, readFileSync(join(data, 'daemon.key')))).secret);
   const trust = folders => writeFileSync(join(data, 'trust.json'), JSON.stringify({ folders }));
@@ -150,7 +149,7 @@ describe('isTrusted (trust.json, written by the Projects page)', () => {
   });
 });
 
-describe('check 14: the Accounts API', () => {
+describe('the Accounts API', () => {
   test('every account route needs the session secret', { timeout: 60_000 }, async () => {
     const data = folder();
     const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
@@ -161,7 +160,7 @@ describe('check 14: the Accounts API', () => {
         assert.equal((await call(daemon.port, path, { method, headers: { Origin: origin }, body })).status, 401, `${method} ${path}`);
         assert.equal((await call(daemon.port, path, { method, headers: { Origin: origin, Authorization: `Bearer ${token()}` }, body })).status, 401, `${method} ${path} with a wrong secret`);
       }
-      assert.deepEqual(readdirSync(data).filter(name => ['claude', 'codex', 'gemini'].includes(name)), [], 'nothing was created');
+      assert.deepEqual(readdirSync(data).filter(name => name === 'accounts'), [], 'nothing was created');
     } finally {
       await daemon.stop();
       remove(data);
@@ -176,7 +175,7 @@ describe('check 14: the Accounts API', () => {
       assert.deepEqual((await page.accounts()).json, { accounts: [] });
 
       const profiles = new TerminalProfiles(data);
-      const seeded = await profiles.add('codex', 'Codex seeded'); // made as the extension does
+      const seeded = await profiles.add('codex', 'Codex seeded');
       const claude = await page.add('claude', '  Claude work ');
       assert.equal(claude.status, 200, claude.text);
       assert.equal(claude.json.name, 'Claude work', 'the name is trimmed');
@@ -186,13 +185,13 @@ describe('check 14: the Accounts API', () => {
       assert.equal(gemini.status, 200, gemini.text);
 
       const [claudeProfile] = await profiles.list('claude');
-      assert.equal(claude.json.id, `claude:${claudeProfile.configDir.split(/[\\/]/).pop()}`, 'the id is the one of terminalProfileId');
-      assert.deepEqual(readdirSync(join(data, 'claude')), [claudeProfile.configDir.split(/[\\/]/).pop()], 'the account is a folder under <data>/claude');
-      assert.ok(existsSync(join(data, 'gemini')));
+      assert.equal(claude.json.id, `claude:${basename(claudeProfile.folder)}`, 'the id is the one of terminalProfileId');
+      assert.deepEqual(readdirSync(join(data, 'accounts', 'claude')), [basename(claudeProfile.folder)], 'the account is a folder under <data>/accounts/claude');
+      assert.ok(existsSync(join(data, 'accounts', 'gemini')));
 
       // A quota sample file as media/claude-quota.cjs writes it.
       const now = Date.now();
-      writeFileSync(join(claudeProfile.configDir, '.xdev-quota.json'), JSON.stringify({
+      writeFileSync(join(claudeProfile.folder, 'quota.json'), JSON.stringify({
         observedAt: now - 1000,
         rate_limits: { five_hour: { used_percentage: 42, resets_at: Math.floor(now / 1000) + 3600 }, seven_day: { used_percentage: 7, resets_at: Math.floor(now / 1000) + 86_400 } },
       }));
@@ -204,7 +203,7 @@ describe('check 14: the Accounts API', () => {
       assert.deepEqual(shown.quota.windows.map(w => [w.label, w.used]), [['5h', 42], ['7d', 7]]);
       assert.equal(shown.quota.observedAt, now - 1000);
       assert.equal(listed.json.accounts.find(a => a.provider === 'codex').quota, undefined, 'only Claude reads its quota from a file');
-      assert.ok(listed.json.accounts.some(a => a.id === `codex:${seeded.configDir.split(/[\\/]/).pop()}`), 'an account the extension made shows');
+      assert.ok(listed.json.accounts.some(a => a.id === `codex:${basename(seeded.folder)}`), 'an account that was there shows');
 
       const renamed = await page.rename(claude.json.id, 'Claude home');
       assert.equal(renamed.status, 200, renamed.text);
@@ -213,7 +212,7 @@ describe('check 14: the Accounts API', () => {
 
       const removed = await page.remove(claude.json.id);
       assert.equal(removed.status, 200, removed.text);
-      assert.equal(existsSync(claudeProfile.configDir), false, 'the folder is gone');
+      assert.equal(existsSync(claudeProfile.folder), false, 'the folder is gone');
       assert.deepEqual((await page.accounts()).json.accounts.map(a => a.provider).sort(), ['codex', 'gemini']);
     } finally {
       await daemon.stop();
@@ -236,7 +235,7 @@ describe('check 14: the Accounts API', () => {
       }
       assert.equal((await page.rename(account, '')).status, 400);
       assert.equal((await page.rename(account, 'x'.repeat(81))).status, 400);
-      assert.equal((await page.open({ account, action: 'open', cwd: 'x'.repeat(5000) })).status, 413, 'review 4: open reads at most 4096 bytes, like the other account routes');
+      assert.equal((await page.open({ account, action: 'open', cwd: 'x'.repeat(5000) })).status, 413, 'open reads at most 4096 bytes, like the other account routes');
       assert.equal((await page.rename(unknownAccount, 'Name')).status, 404);
       assert.equal((await page.remove(unknownAccount)).status, 404);
       assert.equal((await page.open({ account: unknownAccount, action: 'open', cwd: data })).status, 404);
@@ -271,10 +270,10 @@ describe('check 14: the Accounts API', () => {
         { account, action: 'open', cwd: join(t.work, 'missing') }, { account, action: 'open', cwd: 5 }, { action: 'open', cwd: t.work },
       ]) assert.equal((await t.page.open(body)).status, 400, JSON.stringify(body));
       // A program that is not there (a gemini on this computer's PATH would be found when none is set).
-      await t.settings.set('xdevAi.geminiExecutable', join(t.work, process.platform === 'win32' ? 'no-gemini.cmd' : 'no-gemini'));
+      await t.settings.set('geminiExecutable', join(t.work, process.platform === 'win32' ? 'no-gemini.cmd' : 'no-gemini'));
       const missing = await t.page.open({ account: gemini, action: 'open', cwd: t.work });
       assert.equal(missing.status, 409, missing.text);
-      assert.match(missing.json.error, /xdevAi\.geminiExecutable/);
+      assert.match(missing.json.error, /geminiExecutable/);
       const bypass = await t.page.open({ account, action: 'bypass', cwd: t.work });
       assert.equal(bypass.status, 403, 'an untrusted folder');
       assert.deepEqual((await t.page.terminals()).json.terminals, [], 'nothing was opened');
@@ -295,7 +294,7 @@ describe('check 14: the Accounts API', () => {
       assert.equal(opened.status, 200, opened.text);
       assert.equal(opened.json.terminal.name, 'Claude Code · Work');
       assert.equal('env' in opened.json.terminal, false, 'no environment in the answer');
-      const env = t.daemon.terminals.host.envOf(opened.json.terminal.id);
+      const env = t.daemon.terminals.envOf(opened.json.terminal.id);
       assert.equal(env.CLAUDE_CONFIG_DIR, profile.configDir);
       assert.equal(env.ANTHROPIC_API_KEY, null, 'a null value removes the variable');
       const record = (await t.page.terminals()).json.records.find(r => r.id === opened.json.terminal.id);
@@ -309,7 +308,7 @@ describe('check 14: the Accounts API', () => {
 
       const signInTerminal = await t.page.open({ account: codex, action: 'signIn', cwd: t.work });
       assert.equal(signInTerminal.status, 200, signInTerminal.text);
-      assert.equal(t.daemon.terminals.host.envOf(signInTerminal.json.terminal.id).CODEX_HOME, codexProfile.configDir);
+      assert.equal(t.daemon.terminals.envOf(signInTerminal.json.terminal.id).CODEX_HOME, codexProfile.configDir);
       const signInRecord = (await t.page.terminals()).json.records.find(r => r.id === signInTerminal.json.terminal.id);
       assert.match(signInRecord.shellArgs.join(' '), /login/);
       assert.equal(signInTerminal.json.capture, false, 'Codex has no quota status line');
@@ -320,7 +319,7 @@ describe('check 14: the Accounts API', () => {
     }
   });
 
-  test('with xdevAi.quotaCapture.terminalsPerAccount at 2, the third Claude terminal of one account gets no quota --settings; a closed one frees its slot', { skip, timeout: 120_000 }, async () => {
+  test('with quota.terminalsPerAccount at 2, the third Claude terminal of one account gets no quota --settings; a closed one frees its slot', { skip, timeout: 120_000 }, async () => {
     const t = await start({ perAccount: 2 });
     try {
       t.trust([t.work]);
@@ -334,7 +333,7 @@ describe('check 14: the Accounts API', () => {
       }
       const records = (await t.page.terminals()).json.records;
       const args = open => records.find(r => r.id === open.terminal.id).shellArgs.join(' ');
-      const slot = open => t.daemon.terminals.host.envOf(open.terminal.id).XDEV_AI_QUOTA_SLOT;
+      const slot = open => t.daemon.terminals.envOf(open.terminal.id).XDEV_AGENTS_QUOTA_SLOT;
       assert.deepEqual(opens.map(o => o.capture), [true, true, false]);
       assert.match(args(opens[0]), /--settings/);
       assert.match(args(opens[1]), /--settings/);
@@ -342,9 +341,9 @@ describe('check 14: the Accounts API', () => {
       assert.doesNotMatch(args(opens[2]), /--settings/, 'the third gets no quota --settings');
       assert.ok(slot(opens[0]) && slot(opens[1]) && slot(opens[0]) !== slot(opens[1]));
       assert.equal(slot(opens[2]), undefined);
-      assert.equal(t.daemon.terminals.host.envOf(opens[2].terminal.id).XDEV_AI_QUOTA_HOOK, undefined);
-      assert.match(t.daemon.terminals.host.envOf(opens[0].terminal.id).XDEV_AI_QUOTA_HOOK, /claude-quota\.cjs$/);
-      assert.equal(t.daemon.terminals.host.envOf(opens[0].terminal.id).XDEV_AI_QUOTA_NODE, process.execPath, 'the Node of the daemon runs the hook where the PATH has none');
+      assert.equal(t.daemon.terminals.envOf(opens[2].terminal.id).XDEV_AGENTS_QUOTA_HOOK, undefined);
+      assert.match(t.daemon.terminals.envOf(opens[0].terminal.id).XDEV_AGENTS_QUOTA_HOOK, /claude-quota\.cjs$/);
+      assert.equal(t.daemon.terminals.envOf(opens[0].terminal.id).XDEV_AGENTS_NODE, process.execPath, 'the Node of the daemon runs the hook where the PATH has none');
 
       // The cap is per account: another account has its own slots.
       assert.equal((await t.page.open({ account: other, action: 'open', cwd: t.work })).json.capture, true);
@@ -370,16 +369,16 @@ describe('check 14: the Accounts API', () => {
       writeFileSync(join(own, '.claude', 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'echo mine' } }));
       assert.equal(await capture(own), false, 'the project has its own status line');
 
-      await t.settings.set('xdevAi.quotaCapture.terminalsPerAccount', 0);
+      await t.settings.set('quota.terminalsPerAccount', 0);
       assert.equal(await capture(t.work), false, 'cap 0');
-      await t.settings.set('xdevAi.quotaCapture.terminalsPerAccount', -1);
+      await t.settings.set('quota.terminalsPerAccount', -1);
       assert.equal(await capture(t.work), true);
       assert.equal(await capture(t.work), true);
       assert.equal(await capture(t.work), true, 'cap -1: every terminal');
     } finally { await t.stop(); }
   });
 
-  test('review 1: the cwd is resolved once; trust, settings, and the terminal get that one path, so `..` cannot lead out of a trusted folder', { skip, timeout: 120_000 }, async () => {
+  test('the cwd is resolved once; trust, settings, and the terminal get that one path, so `..` cannot lead out of a trusted folder', { skip, timeout: 120_000 }, async () => {
     const t = await start();
     try {
       const inner = join(t.work, 'inner');
@@ -402,7 +401,7 @@ describe('check 14: the Accounts API', () => {
       assert.equal(inside.status, 200, inside.text);
       assert.equal(await cwdOf(inside.json.terminal.id), inner);
 
-      // A link: `<trusted>/link/..` is the trusted folder itself (paths are not resolved through links, part 3.8).
+      // A link: `<trusted>/link/..` is the trusted folder itself (paths are not resolved through links).
       let linked = true;
       try { symlinkSync(join(t.work, 'elsewhere'), join(inner, 'link'), 'junction'); } catch { linked = false; }
       if (linked) {
@@ -413,13 +412,12 @@ describe('check 14: the Accounts API', () => {
     } finally { await t.stop(); }
   });
 
-  test('review 2: a quota slot is released at once when the open fails, and the next open captures', { skip, timeout: 120_000 }, async () => {
+  test('a quota slot is released at once when the open fails, and the next open captures', { skip, timeout: 120_000 }, async () => {
     const t = await start({ perAccount: 1 });
     try {
       t.trust([t.work]);
       const account = (await t.page.add('claude', 'Work')).json.id;
-      const [profile] = await t.profiles.list('claude');
-      const count = async () => (await t.daemon.terminals.client.request('slotCount', { configDir: profile.configDir })).count;
+      const count = async () => (await t.daemon.terminals.client.request('slotCount', { account })).count;
 
       t.daemon.terminals.open = async () => { throw new Error('the pty host could not start the program'); };
       const failed = await t.page.open({ account, action: 'open', cwd: t.work });
@@ -434,56 +432,7 @@ describe('check 14: the Accounts API', () => {
     } finally { await t.stop(); }
   });
 
-  test('step E: open takes an optional project; the settings are read from its root, and a cwd outside it is 400', { skip, timeout: 120_000 }, async () => {
-    const t = await start();
-    try {
-      const account = (await t.page.add('claude', 'Work')).json.id;
-      const project = join(t.work, 'project'), inner = join(project, 'packages', 'app'), other = join(t.work, 'other');
-      for (const path of [inner, other, `${project}-sibling`]) mkdirSync(path, { recursive: true });
-      // A project is one the user added: a real folder that was never added is 404, and nothing is opened for it.
-      const before404 = (await t.page.terminals()).json.terminals.length;
-      assert.equal((await t.page.open({ account, action: 'open', cwd: inner, project })).status, 404, 'never added');
-      assert.equal((await t.page.terminals()).json.terminals.length, before404);
-      await t.daemon.projects.add({ path: project });
-      await t.daemon.projects.add({ path: other });
-      const reads = [];
-      const get = t.daemon.settings.get.bind(t.daemon.settings);
-      t.daemon.settings.get = (key, where) => { reads.push(where); return get(key, where); };
-
-      const open = await t.page.open({ account, action: 'open', cwd: inner, project });
-      assert.equal(open.status, 200, open.text);
-      assert.ok(reads.length > 0);
-      assert.ok(reads.every(where => where === project), `the workspace settings come from the project root, not the cwd: ${reads.join(', ')}`);
-      reads.length = 0;
-      await t.page.open({ account, action: 'open', cwd: inner });
-      assert.ok(reads.every(where => where === inner), 'without a project the cwd is still the place to look');
-
-      // Outside the project: 400, also through `..`, and nothing was opened for it.
-      const before = (await t.page.terminals()).json.terminals.length;
-      for (const cwd of [other, `${project}${sep}..${sep}other`, `${project}-sibling`, t.work]) {
-        const refused = await t.page.open({ account, action: 'open', cwd, project });
-        assert.equal(refused.status, 400, `${cwd}: ${refused.text}`);
-        assert.match(refused.json.error, /outside the project/);
-      }
-      assert.equal((await t.page.terminals()).json.terminals.length, before);
-      // A project that is not a path is 400; a path the user did not add (missing, or an existing folder) is 404.
-      for (const bad of ['relative', 5, '']) assert.equal((await t.page.open({ account, action: 'open', cwd: inner, project: bad })).status, 400, String(bad));
-      for (const unknown of [join(t.work, 'missing'), `${project}-sibling`]) assert.equal((await t.page.open({ account, action: 'open', cwd: inner, project: unknown })).status, 404, unknown);
-
-      // A .code-workspace project: its folders are the project's.
-      const workspace = join(t.work, 'two.code-workspace');
-      writeFileSync(workspace, JSON.stringify({ folders: [{ path: 'project' }, { path: 'other' }] }));
-      await t.daemon.projects.add({ path: workspace });
-      assert.equal((await t.page.open({ account, action: 'open', cwd: other, project: workspace })).status, 200);
-      const outside = await t.page.open({ account, action: 'open', cwd: t.work, project: workspace });
-      assert.equal(outside.status, 400, 'the folder holding the workspace file is not one of its folders');
-      // A sign-in without a cwd starts in the home folder and is not held to the project.
-      const signIn = await t.page.open({ account, action: 'signIn', project });
-      assert.equal(signIn.status, 200, signIn.text);
-    } finally { await t.stop(); }
-  });
-
-  test('review 6: a cwd that does not answer in time is 400, not a hung request', { skip, timeout: 60_000 }, async () => {
+  test('a cwd that does not answer in time is 400, not a hung request', { skip, timeout: 60_000 }, async () => {
     const data = folder();
     const { DaemonAccounts } = require('../dist/daemon/accounts.js');
     const accounts = new DaemonAccounts({ dataFolder: data, mediaFolder: data, settings: new DaemonSettings({ dataFolder: data }), terminals: {}, statMs: 50, stat: () => new Promise(() => {}) });
@@ -495,7 +444,7 @@ describe('check 14: the Accounts API', () => {
     } finally { remove(data); }
   });
 
-  test('check 12 for an account: remove closes exactly its terminals with reason host, removes their records, and leaves the other account\'s', { skip, timeout: 120_000 }, async () => {
+  test('remove closes exactly its terminals with reason host, removes their records, and leaves the other account\'s', { skip, timeout: 120_000 }, async () => {
     const t = await start();
     try {
       t.trust([t.work]);
@@ -504,7 +453,7 @@ describe('check 14: the Accounts API', () => {
       const events = await t.page.events();
       const open = async account => (await t.page.open({ account, action: 'open', cwd: t.work })).json.terminal.id;
       const a1 = await open(a), a2 = await open(a), b1 = await open(b);
-      const [profileA] = (await t.profiles.list('claude')).filter(p => a.endsWith(p.configDir.split(/[\\/]/).pop()));
+      const [profileA] = (await t.profiles.list('claude')).filter(p => a.endsWith(basename(p.folder)));
 
       const removed = await t.page.remove(a);
       assert.equal(removed.status, 200, removed.text);
@@ -514,7 +463,7 @@ describe('check 14: the Accounts API', () => {
       const listed = (await t.page.terminals()).json;
       assert.deepEqual(listed.terminals.map(x => x.id), [b1], 'the other account\'s terminal goes on');
       assert.deepEqual(listed.records.map(r => r.id), [b1], 'the records of the closed terminals are removed');
-      assert.equal(existsSync(profileA.configDir), false);
+      assert.equal(existsSync(profileA.folder), false);
       assert.deepEqual((await t.page.accounts()).json.accounts.map(x => x.id), [b]);
       events.socket.close();
     } finally { await t.stop(); }

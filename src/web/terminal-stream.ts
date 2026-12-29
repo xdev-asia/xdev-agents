@@ -1,25 +1,22 @@
 /**
- * The page's side of a terminal stream (spec parts 3.3 and 3.5): the address and subprotocols of the WebSocket to the pty host
- * (port Q), the text messages it sends, and the size rules. The names match `pty-protocol.ts`, which the page cannot import
- * (it uses Buffer and node:crypto).
+ * The page's side of a terminal stream: the address and subprotocols of the WebSocket to the pty host, the text messages it sends, and
+ * the size rules. The path matches `pty-protocol.ts`, which the page cannot import (it uses Buffer and node:crypto).
  */
-
-export const streamSubprotocol = 'xdev.v1';
-export const ticketSubprotocolPrefix = 'xdev.ticket.';
+import { protocols } from '../names';
 
 export interface TerminalSize {
   cols: number;
   rows: number;
 }
 
-/** `ws://127.0.0.1:Q/term/<id>`; the host must be the canonical `127.0.0.1` (the pty host checks `Host`). */
+/** `ws://127.0.0.1:<port>/term/<id>`; the host must be the canonical `127.0.0.1` (the pty host checks `Host`). */
 export function streamAddress(hostname: string, port: number, terminal: string): string {
   return `ws://${hostname}:${port}/term/${encodeURIComponent(terminal)}`;
 }
 
-/** A browser cannot add headers to a WebSocket, so the ticket travels as a subprotocol beside `xdev.v1` (part 3.10). */
+/** A browser cannot add headers to a WebSocket, so the ticket travels as a subprotocol beside the one of the page. */
 export function streamProtocols(ticket: string): string[] {
-  return [streamSubprotocol, `${ticketSubprotocolPrefix}${ticket}`];
+  return [protocols.page, `${protocols.ticket}${ticket}`];
 }
 
 export type StreamMessage =

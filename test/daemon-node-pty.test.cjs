@@ -9,7 +9,7 @@ const { startPtyHost, startReason } = require('../dist/daemon/pty-client.js');
 const { daemonKeyFile } = require('../dist/daemon/pty-protocol.js');
 
 // The pty host loads @lydell/node-pty (prebuilt binaries for win32, darwin, linux) and falls back to node-pty
-// (docs/specs/2026-12-12-standalone-web-design.md, part 3.11).
+//.
 
 /** A `require` that knows `modules` and throws MODULE_NOT_FOUND for anything else; `asked` records the order. */
 function fakeRequire(modules, asked = []) {
@@ -51,7 +51,7 @@ describe('loadNodePty', () => {
       assert.match(error.message, /freebsd-x64/);
       assert.match(error.message, /win32, darwin and linux/);
       assert.match(error.message, /x64 and arm64/);
-      assert.match(error.message, /https:\/\/github\.com\/xdev-asia\/vscode-ai-sdlc\/issues/);
+      assert.match(error.message, /https:\/\/github\.com\/xdev-asia\/xdev-agents\/issues/);
       assert.match(error.message, /does not support your platform: freebsd-x64/, 'the reason of the first library is kept');
       assert.match(error.message, /Cannot find module 'node-pty'/, 'and the reason of the second');
       return true;
@@ -80,21 +80,21 @@ describe('the pty host without a pty library', () => {
   test('startPtyHost fails with the loader\'s message (platform and arch), not only "see ptyhost.log"', { timeout: 30_000 }, async () => {
     const data = mkdtempSync(join(tmpdir(), 'xdev-nopty-'));
     writeFileSync(join(data, daemonKeyFile), randomBytes(32), { mode: 0o600 });
-    const before = process.env.XDEV_TEST_PTY_MODULES;
-    process.env.XDEV_TEST_PTY_MODULES = 'none';
+    const before = process.env.XDEV_AGENTS_TEST_PTY_MODULES;
+    process.env.XDEV_AGENTS_TEST_PTY_MODULES = 'none';
     try {
       await assert.rejects(startPtyHost({ dataFolder: data, script, timeoutMs: 20_000 }), error => {
         assert.match(error.message, /ended at start \(code 1\)/);
         assert.ok(error.message.includes(`none loads on ${process.platform}-${process.arch}`), error.message);
-        assert.match(error.message, /@lydell\/node-pty: not loaded: XDEV_TEST_PTY_MODULES=none/);
+        assert.match(error.message, /@lydell\/node-pty: not loaded: XDEV_AGENTS_TEST_PTY_MODULES=none/);
         assert.match(error.message, /ptyhost\.log/);
         assert.doesNotMatch(error.message, /^\s+at /m, 'no stack lines');
         assert.ok(error.message.length <= 1200, `capped: ${error.message.length}`);
         return true;
       });
     } finally {
-      if (before === undefined) delete process.env.XDEV_TEST_PTY_MODULES;
-      else process.env.XDEV_TEST_PTY_MODULES = before;
+      if (before === undefined) delete process.env.XDEV_AGENTS_TEST_PTY_MODULES;
+      else process.env.XDEV_AGENTS_TEST_PTY_MODULES = before;
       rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });

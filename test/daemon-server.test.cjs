@@ -1,5 +1,5 @@
-// The daemon on a server reached through an SSH tunnel (docs/specs/2026-12-22-standalone-server-design.md, W0): the mode of the
-// data folder (check 6), the fixed port of the terminal streams, `xdevAi.web.terminalPort` (check 3), and what /local/status says.
+// The daemon on a server reached through an SSH tunnel: the mode of the
+// data folder , the fixed port of the terminal streams, `terminalPort`, and what /local/status says.
 const assert = require('node:assert/strict');
 const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { request } = require('node:http');
@@ -12,11 +12,11 @@ const harness = require(join(__dirname, '..', 'e2e', 'pty-harness.cjs'));
 const { runCli } = require('../dist/daemon/cli.js');
 const { provenRequest } = require('../dist/daemon/daemon-start.js');
 const { startDaemon } = require('../dist/daemon/main.js');
-const { findPtyHost } = require('../dist/daemon/pty-client.js');
+const { findPtyHost, startPtyHost } = require('../dist/daemon/pty-client.js');
 const { DaemonSettings } = require('../dist/daemon/settings.js');
 
 const skip = harness.ptyLibrary().skip ?? false;
-const key = 'xdevAi.web.terminalPort';
+const key = 'terminalPort';
 const quiet = { out() {}, err() {}, openUrl() {}, timeoutMs: 30_000 };
 
 async function withFolder(run) {
@@ -55,7 +55,7 @@ function get(port, path) {
 describe('the data folder', { skip: process.platform === 'win32' && 'modes are POSIX only' }, () => {
   const mode = path => statSync(path).mode & 0o777;
 
-  test('check 6: a new data folder is its owner\'s only, whatever the umask; one that exists keeps its mode', () => withFolder(async folder => {
+  test('a new data folder is its owner\'s only, whatever the umask; one that exists keeps its mode', () => withFolder(async folder => {
     const before = process.umask(0o022);
     try {
       for (const [name, made, expected] of [['new', false, 0o700], ['old', true, 0o755]]) {
@@ -72,18 +72,24 @@ describe('the data folder', { skip: process.platform === 'win32' && 'modes are P
 });
 
 describe(key, () => {
-  test('is a machine setting from 0 to 65535, 0 by default; a project cannot set it', () => withFolder(folder => {
-    const settings = new DaemonSettings({ dataFolder: join(folder, 'data') });
-    assert.equal(settings.get(key), 0);
-    for (const value of [0, 1, 65_535]) assert.equal(settings.check(key, value), value);
-    for (const value of [65_536, -1, 1.5, '8791']) assert.throws(() => settings.check(key, value), undefined, String(value));
-    const project = join(folder, 'project');
-    mkdirSync(join(project, '.vscode'), { recursive: true });
-    writeFileSync(join(project, '.vscode', 'settings.json'), JSON.stringify({ [key]: 4444 }));
-    assert.equal(settings.get(key, project), 0);
+  test('without a value the terminals take a free port when the page has one, or when 8841 is busy, and say nothing is wrong', { skip, timeout: 120_000 }, () => withFolder(async data => {
+    // 8841 is held here, or by a daemon of the person already; the page takes any free port.
+    const holder = await hold();
+    try {
+      const daemon = await startDaemon({ data, port: 0, log: () => {} });
+      const answer = await status(daemon, data);
+      assert.ok(answer.ptyPort > 0 && answer.ptyPort !== 8841);
+      assert.deepEqual([answer.terminalPort, answer.terminalsProblem], [null, null]);
+      assert.equal(await stopAll(data), 0);
+      const host = await startPtyHost({ dataFolder: data, script: join(__dirname, '..', 'dist', 'daemon', 'pty-host-main.js'), args: ['--port', String(holder.port), '--or-free'], timeoutMs: 30_000 });
+      assert.ok(host.port > 0 && host.port !== holder.port, 'the busy port falls back to a free one');
+    } finally {
+      await holder.close();
+      await stopAll(data);
+    }
   }));
 
-  test('check 3: the terminals listen there after each start of the pty host', { skip, timeout: 120_000 }, () => withFolder(async data => {
+  test('the terminals listen there after each start of the pty host', { skip, timeout: 120_000 }, () => withFolder(async data => {
     const port = await freePort();
     setPort(data, port);
     try {
@@ -99,7 +105,7 @@ describe(key, () => {
     }
   }));
 
-  test('check 3: with that port held, the daemon serves its page and names the port; the terminals start once it is free', { skip, timeout: 120_000 }, () => withFolder(async data => {
+  test('with that port held, the daemon serves its page and names the port; the terminals start once it is free', { skip, timeout: 120_000 }, () => withFolder(async data => {
     const holder = await hold();
     setPort(data, holder.port);
     let held = true;
@@ -122,17 +128,17 @@ describe(key, () => {
     }
   }));
 
-  test('a value edited by hand that is no port gives a free one', () => withFolder(folder => {
-    for (const value of ['8791', 70_000, -1, 1.5, null, true, [8791]]) {
+  test('a value edited by hand that is no port counts as none, and status says so', () => withFolder(folder => {
+    for (const value of ['8841', 70_000, -1, 1.5, null, true, [8841]]) {
       setPort(folder, value);
-      assert.equal(new DaemonSettings({ dataFolder: folder }).terminalPort(), 0, JSON.stringify(value));
+      assert.equal(new DaemonSettings({ dataFolder: folder }).terminalPort(), undefined, JSON.stringify(value));
     }
     const settings = new DaemonSettings({ dataFolder: folder });
     const problem = text => { writeFileSync(join(folder, 'settings.json'), text); return settings.terminalPortProblem(); };
-    assert.match(problem(`{ "${key}": "8791" }`), /xdevAi\.web\.terminalPort is "8791".*free port/);
-    assert.match(problem(`{ "a": 1 "${key}": 8791 }`), /settings\.json is not valid JSON/);
-    for (const text of ['', '{}', `{ "${key}": 0 }`, `{ "${key}": 8791, } // kept`]) assert.equal(problem(text), undefined, text);
-    assert.equal(settings.terminalPort(), 8791);
+    assert.match(problem(`{ "${key}": "8841" }`), /terminalPort is "8841".*ignored/);
+    assert.match(problem(`{ "a": 1 "${key}": 8841 }`), /settings\.json is not valid JSON/);
+    for (const text of ['', '{}', `{ "${key}": 0 }`, `{ "${key}": 8841, } // kept`]) assert.equal(problem(text), undefined, text);
+    assert.equal(settings.terminalPort(), 8841);
   }));
 
   test('the daemon\'s own port: the page is served, and the terminals name the port', { skip, timeout: 120_000 }, () => withFolder(async data => {
@@ -160,7 +166,7 @@ describe(key, () => {
       assert.deepEqual([answer.ptyPort, answer.terminalPort], [first, port]);
       let said = '';
       assert.equal(await runCli(['status', '--data', data], { ...quiet, out: text => { said += text; } }), 0);
-      assert.match(said, new RegExp(`xdevAi\\.web\\.terminalPort is ${port}`));
+      assert.match(said, new RegExp(`terminalPort is ${port}`));
     } finally {
       await stopAll(data);
     }

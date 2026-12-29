@@ -1,21 +1,14 @@
 /**
- * The shell's part of spec part 3.10, as the placeholder shell did it: trade the one-time code for the session secret and
- * drop `#code=` from the address at once, keep the secret in sessionStorage (per origin, not a cookie), prove the daemon before
- * the secret is sent again, send it as a bearer header on HTTP and as `xdev.auth.<secret>` beside `xdev.v1` on `/ws`.
+ * The page's part of the sign-in: trade the one-time code for the session secret and drop `#code=` from the address at once, keep the
+ * secret in sessionStorage (per origin, not a cookie), prove the daemon before the secret is sent again, send it as a bearer header on
+ * HTTP and in a subprotocol on `/ws`.
  *
  * Everything the browser provides comes in through `SessionEnv`, so the tests drive this with a jsdom window and a fake socket.
  */
+import { appName, commandName, desktopMarker, protocols, storageKeys } from '../names';
 
-export const storageKey = 'xdev.session';
-export const signedOutMessage = 'Not signed in. Run xdev-ai open.';
-export const unprovenMessage = 'The program on this port could not prove it is your xDev AI daemon. The session was not sent. Run xdev-ai open.';
-export const refusedCodeMessage = 'The code was not accepted. Run xdev-ai open again.';
-
-/** The desktop app adds this to the user agent (docs/specs/2026-12-15-desktop-app-design.md, section 6). */
-export const desktopMarker = 'XDevAIDesktop';
-export const desktopSignedOutMessage = 'Not signed in. Choose Sign in again in the app menu.';
-export const desktopUnprovenMessage = 'The program on this port could not prove it is your xDev AI daemon. The session was not sent. Choose Sign in again in the app menu.';
-export const desktopRefusedCodeMessage = 'The code was not accepted. Choose Sign in again in the app menu.';
+const open = `${commandName} open`;
+const unproven = `The program on this port could not prove it is your ${appName} daemon. The session was not sent.`;
 
 /** Every text of the page that names the way back in. */
 export interface SessionTexts {
@@ -38,20 +31,20 @@ export interface SessionTexts {
 }
 
 const browserTexts: SessionTexts = {
-  signedOut: signedOutMessage,
-  unproven: unprovenMessage,
-  refusedCode: refusedCodeMessage,
-  sessionEnded: 'Your session ended. Run xdev-ai open.',
-  signedOutByUser: 'Signed out. Run xdev-ai open to sign in again.',
-  signInTitle: 'Sign in with xdev-ai open',
-  signInHint: 'Run xdev-ai open in a terminal. It opens this page with a one-time code.',
-  signInAgain: 'Run xdev-ai open to sign in again.'
+  signedOut: `Not signed in. Run ${open}.`,
+  unproven: `${unproven} Run ${open}.`,
+  refusedCode: `The code was not accepted. Run ${open} again.`,
+  sessionEnded: `Your session ended. Run ${open}.`,
+  signedOutByUser: `Signed out. Run ${open} to sign in again.`,
+  signInTitle: `Sign in with ${open}`,
+  signInHint: `Run ${open} in a terminal. It opens this page with a one-time code.`,
+  signInAgain: `Run ${open} to sign in again.`
 };
 
 const desktopTexts: SessionTexts = {
-  signedOut: desktopSignedOutMessage,
-  unproven: desktopUnprovenMessage,
-  refusedCode: desktopRefusedCodeMessage,
+  signedOut: 'Not signed in. Choose Sign in again in the app menu.',
+  unproven: `${unproven} Choose Sign in again in the app menu.`,
+  refusedCode: 'The code was not accepted. Choose Sign in again in the app menu.',
   sessionEnded: 'Your session ended. Choose Sign in again in the app menu.',
   signedOutByUser: 'Signed out. Choose Sign in again in the app menu to sign in again.',
   signInTitle: 'Sign in from the app menu',
@@ -61,7 +54,7 @@ const desktopTexts: SessionTexts = {
 
 /**
  * The texts that name the way back in: the command in a browser, the app menu in the desktop app (its user agent has the marker).
- * Every such text of the page comes from here (spec section 6, widened by the reviewer on 2026-12-15).
+ * Every such text of the page comes from here.
  */
 export function sessionTexts(userAgent?: string): SessionTexts {
   return userAgent?.includes(desktopMarker) ? desktopTexts : browserTexts;
@@ -98,7 +91,7 @@ export function b64url(bytes: Uint8Array): string {
 
 export function readSession(storage: SessionEnv['storage']): StoredSession | undefined {
   try {
-    const value = JSON.parse(storage.getItem(storageKey) || 'null');
+    const value = JSON.parse(storage.getItem(storageKeys.session) || 'null');
     return value && typeof value.id === 'string' && value.id && typeof value.secret === 'string' && value.secret ? { id: value.id, secret: value.secret } : undefined;
   } catch { return undefined; }
 }
@@ -109,7 +102,7 @@ async function trade(env: SessionEnv, code: string): Promise<void> {
   const response = await env.fetch('/api/session', { method: 'POST', headers: json, body: JSON.stringify({ code }) });
   if (!response.ok) throw new Error(sessionTexts(env.userAgent).refusedCode);
   const answer = await response.json() as { id: string; secret: string };
-  env.storage.setItem(storageKey, JSON.stringify({ id: answer.id, secret: answer.secret }));
+  env.storage.setItem(storageKeys.session, JSON.stringify({ id: answer.id, secret: answer.secret }));
 }
 
 /**
@@ -204,7 +197,7 @@ export function createApi(env: SessionEnv, session: StoredSession, onUnauthorize
     try { answer = await response.json(); } catch { answer = undefined; }
     if (!response.ok) link.unproven = true;
     if (response.status === 401) {
-      env.storage.removeItem(storageKey);
+      env.storage.removeItem(storageKeys.session);
       onUnauthorized();
     }
     if (!response.ok) {
@@ -227,7 +220,7 @@ export interface EventsHandlers {
  * The `/ws` socket of the page. Each connect proves the daemon first; a close with 4401 (the secret was refused) signs the page
  * out, any other close reconnects after 0.5 s, doubling up to 10 s.
  */
-export function connectEvents(env: SessionEnv, session: StoredSession, handlers: EventsHandlers, link: DaemonLink = new DaemonLink()): { send(message: Record<string, unknown>): void; close(): void } {
+export function connectEvents(env: SessionEnv, session: StoredSession, handlers: EventsHandlers, link: DaemonLink = new DaemonLink()): { close(): void } {
   let retry = 500, closed = false, socket: WebSocket | undefined, timer: ReturnType<typeof setTimeout> | undefined;
   async function connect(): Promise<void> {
     if (closed) return;
@@ -238,7 +231,7 @@ export function connectEvents(env: SessionEnv, session: StoredSession, handlers:
     }
     link.unproven = false;
     if (closed) return;
-    const opened = new env.WebSocket(`ws://${env.location.host}/ws`, ['xdev.v1', `xdev.auth.${session.secret}`]);
+    const opened = new env.WebSocket(`ws://${env.location.host}/ws`, [protocols.page, `${protocols.pageSecret}${session.secret}`]);
     socket = opened;
     opened.onopen = () => { retry = 500; handlers.onState('open'); };
     opened.onmessage = event => {
@@ -250,7 +243,7 @@ export function connectEvents(env: SessionEnv, session: StoredSession, handlers:
     opened.onclose = event => {
       if (closed) return;
       if (event.code === 4401) {
-        env.storage.removeItem(storageKey);
+        env.storage.removeItem(storageKeys.session);
         handlers.onState('signed-out');
         return;
       }
@@ -263,8 +256,6 @@ export function connectEvents(env: SessionEnv, session: StoredSession, handlers:
   handlers.onState('connecting');
   void connect();
   return {
-    /** Dropped while the socket is not open: what must be known after a reconnect is said again on `open`. */
-    send(message) { if (socket?.readyState === 1) socket.send(JSON.stringify(message)); },
     close() {
       closed = true;
       if (timer) clearTimeout(timer);

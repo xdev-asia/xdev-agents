@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { mkdtemp, readFile, rm, symlink, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { basename, dirname, join } = require('node:path');
 const { test } = require('node:test');
@@ -8,17 +8,17 @@ const { claudeLoginScript } = require('../dist/claude-login.js');
 const { TerminalProfiles, terminalArguments, terminalProfileId, terminalProfileEnv, findTerminalExecutable } = require('../dist/terminal-profiles.js');
 
 test('bypass uses fixed provider flags for one session and preserves normal sign-in', () => {
-  assert.deepEqual(terminalArguments('claude', 'bypass', true), ['--dangerously-skip-permissions']);
-  assert.deepEqual(terminalArguments('codex', 'bypass', false), [
+  assert.deepEqual(terminalArguments('claude', 'bypass'), ['--dangerously-skip-permissions']);
+  assert.deepEqual(terminalArguments('codex', 'bypass'), [
     '-c', 'cli_auth_credentials_store=file', '--dangerously-bypass-approvals-and-sandbox'
   ]);
-  assert.deepEqual(terminalArguments('gemini', 'bypass', false), ['--approval-mode=yolo']);
-  assert.deepEqual(terminalArguments('claude', 'open', true), []);
-  assert.deepEqual(terminalArguments('claude', 'signIn', true), ['auth', 'login', '--claudeai']);
-  assert.deepEqual(terminalArguments('codex', 'signIn', true), ['-c', 'cli_auth_credentials_store=file', 'login', '--device-auth']);
+  assert.deepEqual(terminalArguments('gemini', 'bypass'), ['--approval-mode=yolo']);
+  assert.deepEqual(terminalArguments('claude', 'open'), []);
+  assert.deepEqual(terminalArguments('claude', 'signIn'), ['auth', 'login', '--claudeai']);
+  assert.deepEqual(terminalArguments('codex', 'signIn'), ['-c', 'cli_auth_credentials_store=file', 'login']);
 });
 
-test('Claude profiles remain independent across VS Code windows', async t => {
+test('Claude accounts have folders of their own, and two readers of one data folder see the same accounts', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'xdev-claude-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const firstWindow = new TerminalProfiles(dir);
@@ -33,51 +33,37 @@ test('Claude profiles remain independent across VS Code windows', async t => {
   await writeFile(join(personal.configDir, 'settings.json'), '{"account":"personal"}');
   await writeFile(join(work.configDir, 'settings.json'), '{"account":"work"}');
   assert.deepEqual(await secondWindow.list(), [personal, work]);
-  assert.equal(dirname(personal.configDir), join(dir, 'claude'));
-  assert.equal(terminalProfileId(personal), `claude:${basename(personal.configDir)}`);
+  assert.equal(dirname(personal.folder), join(dir, 'accounts', 'claude'));
+  assert.equal(personal.configDir, join(personal.folder, 'home'), 'what the app keeps of an account is not in the folder of the CLI');
+  assert.equal(terminalProfileId(personal), `claude:${basename(personal.folder)}`);
   assert.equal(terminalProfileEnv(personal).CLAUDE_CONFIG_DIR, personal.configDir);
   assert.equal(terminalProfileEnv(work).CLAUDE_CONFIG_DIR, work.configDir);
   await secondWindow.rename(work, '  Work  ');
   assert.deepEqual(await firstWindow.list(), [personal, { ...work, name: 'Work' }]);
   assert.equal(await readFile(join(work.configDir, 'settings.json'), 'utf8'), '{"account":"work"}');
-  await assert.rejects(firstWindow.rename({ ...work, configDir: dir }, 'Outside the store'), /Không tìm thấy/);
-  await assert.rejects(firstWindow.add('claude', 'bad\nname'), /một dòng/);
+  await assert.rejects(firstWindow.rename({ ...work, folder: dir }, 'Outside the store'), /no longer available/);
+  await assert.rejects(firstWindow.add('claude', 'bad\nname'), /on one line/);
 });
 
-test('terminal account tags, note, and disabled flag survive a rename and ignore invalid manifest values', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'xdev-metadata-'));
+test('the times of an account survive a rename, and what is no time or no account in a manifest is ignored', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'xdev-manifest-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = new TerminalProfiles(dir);
   const profile = await store.add('codex', 'Team');
   assert.equal(typeof profile.createdAt, 'number');
-  const tagged = await store.setMetadata(profile, { tags: [' Work ', 'work', 'team-a'], note: 'Owner: An\nRenews 1 Dec', disabled: true });
-  assert.deepEqual(tagged.tags, ['work', 'team-a']);
-  assert.equal(tagged.disabled, true);
-  await store.rename(profile, 'Team A');
   await store.touch(profile);
+  await store.rename(profile, 'Team A');
   const [listed] = await store.list();
-  assert.equal(listed.name, 'Team A');
-  assert.deepEqual(listed.tags, ['work', 'team-a']);
-  assert.equal(listed.note, 'Owner: An\nRenews 1 Dec');
-  assert.equal(listed.disabled, true);
-  assert.equal(typeof listed.lastUsedAt, 'number');
-  const cleared = await store.setMetadata(profile, { tags: [], note: '', disabled: false });
-  assert.equal(cleared.tags, undefined);
-  assert.equal(cleared.note, undefined);
-  assert.equal(cleared.disabled, undefined);
-  assert.equal(cleared.name, 'Team A');
-  await assert.rejects(store.setMetadata(profile, { tags: ['has space'] }), /tags of 1 to 32/);
-  await assert.rejects(store.setMetadata(profile, { tags: Array.from({ length: 11 }, (_, i) => `t${i}`) }), /at most 10/);
-  await assert.rejects(store.setMetadata(profile, { note: 'x'.repeat(501) }), /500/);
-  await assert.rejects(store.setMetadata(profile, { note: 'bad‮char' }), /not allowed/);
+  assert.deepEqual([listed.name, listed.createdAt, typeof listed.lastUsedAt], ['Team A', profile.createdAt, 'number']);
 
-  await writeFile(join(profile.configDir, '.xdev-profile.json'), JSON.stringify({
-    name: 'Hand edited', tags: ['ok', 'not ok', 5], disabled: 'yes', lastUsedAt: -1
-  }));
-  const [edited] = await store.list();
-  assert.deepEqual(edited.tags, ['ok']);
-  assert.equal(edited.disabled, undefined);
-  assert.equal(edited.lastUsedAt, undefined);
+  const manifest = join(profile.folder, 'account.json');
+  await writeFile(manifest, JSON.stringify({ name: 'Hand edited', createdAt: 'yesterday', lastUsedAt: -1, extra: 1 }));
+  const { name, createdAt, lastUsedAt, extra } = (await store.list())[0];
+  assert.deepEqual([name, createdAt, lastUsedAt, extra], ['Hand edited', undefined, undefined, undefined]);
+  for (const text of ['{ not json', '{}', 'null', JSON.stringify({ name: 'two\nlines' })]) {
+    await writeFile(manifest, text);
+    assert.deepEqual(await store.list(), [], text);
+  }
 });
 
 test('terminal launches clear inherited overrides and reject non-executable paths', async () => {
@@ -121,15 +107,25 @@ test('deleting an account only removes the selected profile directory and its da
 
   await writeFile(join(deleted.configDir, 'history.jsonl'), 'deleted profile');
   await writeFile(join(kept.configDir, 'history.jsonl'), 'kept profile');
-  await assert.rejects(profiles.remove({ ...deleted, configDir: dir }), /no longer available/);
+  await assert.rejects(profiles.remove({ ...deleted, folder: dir }), /no longer available/);
   await profiles.remove(deleted);
 
   assert.deepEqual(await new TerminalProfiles(dir).list(), [kept]);
   await assert.rejects(readFile(join(deleted.configDir, 'history.jsonl')), { code: 'ENOENT' });
   assert.equal(await readFile(join(kept.configDir, 'history.jsonl'), 'utf8'), 'kept profile');
+
+  // An account folder that is a link is not followed out of the data folder.
+  const linked = await mkdtemp(join(tmpdir(), 'xdev-linked-'));
+  t.after(() => rm(linked, { recursive: true, force: true }));
+  await writeFile(join(linked, 'account.json'), '{"name":"Linked"}');
+  const link = join(dirname(kept.folder), '00000000-0000-4000-8000-000000000000');
+  if (await symlink(linked, link, 'junction').then(() => true, () => false)) {
+    await profiles.remove({ provider: 'claude', folder: link }).then(() => assert.fail('a link is no account'), error => assert.match(error.message, /no longer available|outside its folder/));
+    assert.equal(await readFile(join(linked, 'account.json'), 'utf8'), '{"name":"Linked"}');
+  }
 });
 
-test('remote Claude login opens the account only after status confirms sign-in', {
+test('Claude login opens the account only after status confirms sign-in', {
   skip: process.platform === 'win32'
 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'xdev-login-'));
@@ -148,7 +144,7 @@ test('remote Claude login opens the account only after status confirms sign-in',
   function launch(scenario) {
     const result = spawnSync('/bin/sh', ['-c', claudeLoginScript], {
       cwd: dir,
-      env: { ...process.env, CASE: scenario, CLAUDE_CONFIG_DIR: dir, XDEV_AI_CLI_PATH: cli },
+      env: { ...process.env, CASE: scenario, CLAUDE_CONFIG_DIR: dir, XDEV_AGENTS_CLI_PATH: cli },
       input: 'echo "Fallback shell is still open"\nexit\n',
       encoding: 'utf8',
       timeout: 5_000
@@ -169,13 +165,4 @@ test('remote Claude login opens the account only after status confirms sign-in',
   assert.match(unconfirmed.stdout, /did not confirm sign-in/);
   assert.match(unconfirmed.stdout, /Fallback shell is still open/);
   assert.doesNotMatch(unconfirmed.stdout, /Interactive Claude opened/);
-});
-
-test('a multi-root workspace offers every folder, the active editor’s folder first', () => {
-  const { terminalFolderChoices } = require('../dist/terminal-profiles.js');
-  const folders = [{ name: 'api' }, { name: 'web' }, { name: 'docs' }];
-  assert.deepEqual(terminalFolderChoices(folders, folders[1]), [folders[1], folders[0], folders[2]]);
-  assert.deepEqual(terminalFolderChoices(folders, undefined), folders);
-  assert.deepEqual(terminalFolderChoices([folders[0]], folders[0]), [folders[0]]);
-  assert.deepEqual(terminalFolderChoices([], undefined), []);
 });

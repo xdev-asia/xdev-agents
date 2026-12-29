@@ -1,6 +1,6 @@
 import { Component, createContext, useCallback, useContext, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { Banner, Button, Dialog, Spinner, toast } from '@xdev-asia/ui';
-import type { Api } from '../session';
+import type { Api } from './session';
 
 /** The daemon's API with the session secret; provided once the page is signed in. */
 export const ApiContext = createContext<Api | undefined>(undefined);
@@ -41,7 +41,7 @@ export class Boundary extends Component<{ what: string; children: ReactNode }, {
   }
 }
 
-export type Load<T> ={ status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: T };
+export type Load<T> = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: T };
 
 /**
  * One read of the API. A reload keeps the data on screen until the new answer comes; a change of `deps` starts from loading.

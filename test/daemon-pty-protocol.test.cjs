@@ -1,5 +1,5 @@
-// The pure rules of the pty host (docs/specs/2026-12-12-standalone-web-design.md, parts 3.5 and 3.10): proofs, tickets (S4),
-// request checks, paste (check 13), environment (check 12), the byte log and safe boundaries (S8), and memory (S10).
+// The pure rules of the pty host: proofs, tickets (S4),
+// request checks, paste, environment, the byte log and safe boundaries, and memory.
 const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 const { join } = require('node:path');
@@ -22,7 +22,7 @@ test('the two proofs of the handshake differ by role, and both sides derive the 
   assert.ok(!p.sameBytes(p.ticketKey(key, 4000, daemonChallenge, hostChallenge), p.ticketKey(key, 4000, randomBytes(32), hostChallenge)));
 });
 
-test('S4: a ticket is good once, for its terminal, until it expires, under the key it was made with', () => {
+test('a ticket is good once, for its terminal, until it expires, under the key it was made with', () => {
   const key = randomBytes(32);
   const now = 1_000_000;
   const nonces = new p.NonceBook();
@@ -44,7 +44,7 @@ test('S4: a ticket is good once, for its terminal, until it expires, under the k
   assert.deepEqual(p.checkTicket([key], 'not-a-ticket', 't1', nonces, now), { ok: false, reason: 'malformed' });
 });
 
-test('S4: used nonces are remembered until their ticket expires, then forgotten', () => {
+test('used nonces are remembered until their ticket expires, then forgotten', () => {
   const book = new p.NonceBook();
   assert.equal(book.use('a', 100, 0), true);
   assert.equal(book.use('a', 100, 50), false);
@@ -52,27 +52,27 @@ test('S4: used nonces are remembered until their ticket expires, then forgotten'
   assert.equal(book.size, 1);
 });
 
-test('S4: the ticket travels in the WebSocket subprotocol beside xdev.v1, never alone', () => {
-  assert.equal(p.ticketFromProtocols(['xdev.v1', 'xdev.ticket.abc.def']), 'abc.def');
-  assert.equal(p.ticketFromProtocols([' xdev.ticket.abc.def', ' xdev.v1 ']), 'abc.def');
-  assert.equal(p.ticketFromProtocols(['xdev.ticket.abc.def']), undefined, 'without the stream subprotocol');
-  assert.equal(p.ticketFromProtocols(['xdev.v1']), undefined);
-  assert.equal(p.ticketFromProtocols(['xdev.v1', 'xdev.ticket.a.b', 'xdev.ticket.c.d']), undefined, 'two tickets');
+test('the ticket travels in the WebSocket subprotocol beside xdev-agents.v1, never alone', () => {
+  assert.equal(p.ticketFromProtocols(['xdev-agents.v1', 'xdev-agents.ticket.abc.def']), 'abc.def');
+  assert.equal(p.ticketFromProtocols([' xdev-agents.ticket.abc.def', ' xdev-agents.v1 ']), 'abc.def');
+  assert.equal(p.ticketFromProtocols(['xdev-agents.ticket.abc.def']), undefined, 'without the stream subprotocol');
+  assert.equal(p.ticketFromProtocols(['xdev-agents.v1']), undefined);
+  assert.equal(p.ticketFromProtocols(['xdev-agents.v1', 'xdev-agents.ticket.a.b', 'xdev-agents.ticket.c.d']), undefined, 'two tickets');
 });
 
-test('S4: a stream request must name the pty host by 127.0.0.1:Q (421) and come from the shell origin http://127.0.0.1:P (403)', () => {
-  const ok = { host: '127.0.0.1:5000', origin: 'http://127.0.0.1:8790' };
-  assert.deepEqual(p.streamRequestCheck(ok, 5000, 8790), { ok: true });
-  for (const host of ['localhost:5000', 'evil.example', '127.0.0.1:8790', '127.0.0.1', undefined]) {
-    assert.deepEqual(p.streamRequestCheck({ ...ok, host }, 5000, 8790), { ok: false, status: 421 }, String(host));
+test('a stream request must name the pty host by 127.0.0.1:Q (421) and come from the shell origin http://127.0.0.1:P (403)', () => {
+  const ok = { host: '127.0.0.1:5000', origin: 'http://127.0.0.1:8840' };
+  assert.deepEqual(p.streamRequestCheck(ok, 5000, 8840), { ok: true });
+  for (const host of ['localhost:5000', 'evil.example', '127.0.0.1:8840', '127.0.0.1', undefined]) {
+    assert.deepEqual(p.streamRequestCheck({ ...ok, host }, 5000, 8840), { ok: false, status: 421 }, String(host));
   }
-  for (const origin of ['http://127.0.0.1:9999', 'http://localhost:8790', 'null', 'https://127.0.0.1:8790', undefined]) {
-    assert.deepEqual(p.streamRequestCheck({ ...ok, origin }, 5000, 8790), { ok: false, status: 403 }, String(origin));
+  for (const origin of ['http://127.0.0.1:9999', 'http://localhost:8840', 'null', 'https://127.0.0.1:8840', undefined]) {
+    assert.deepEqual(p.streamRequestCheck({ ...ok, origin }, 5000, 8840), { ok: false, status: 403 }, String(origin));
   }
   assert.deepEqual(p.streamRequestCheck(ok, 5000, undefined), { ok: false, status: 403 }, 'no daemon proved itself yet');
 });
 
-test('check 13: a paste loses ESC [ 2 0 1 ~ and a paste over 1 MB is refused', () => {
+test('a paste loses ESC [ 2 0 1 ~ and a paste over 1 MB is refused', () => {
   assert.deepEqual(p.pasteText('abc\x1b[201~def\x1b[201~'), { ok: true, text: 'abcdef' });
   assert.equal(p.pasteText('é'.repeat(p.maxPasteBytes / 2)).ok, true, 'exactly 1 MB of UTF-8');
   const refused = p.pasteText(`${'é'.repeat(p.maxPasteBytes / 2)}x`);
@@ -80,14 +80,14 @@ test('check 13: a paste loses ESC [ 2 0 1 ~ and a paste over 1 MB is refused', (
   assert.match(refused.reason, /1 MB/);
 });
 
-test('check 12: a null value removes the variable (any case on Windows), a string sets it, TERM is xterm-256color', () => {
+test('a null value removes the variable (any case on Windows), a string sets it, TERM is xterm-256color', () => {
   const base = { Path: 'C:\\bin', FOO: '1', KEEP: 'k', TERM: 'dumb' };
   assert.deepEqual(p.terminalEnvironment(base, { PATH: null, foo: 'two' }, 'win32'), { KEEP: 'k', foo: 'two', TERM: 'xterm-256color' });
   assert.deepEqual(p.terminalEnvironment(base, { PATH: null, foo: 'two' }, 'linux'), { Path: 'C:\\bin', FOO: '1', KEEP: 'k', foo: 'two', TERM: 'xterm-256color' });
   assert.deepEqual(p.terminalEnvironment({ A: 'a' }, { A: undefined }, 'linux'), { A: 'a', TERM: 'xterm-256color' });
 });
 
-test('S8: the mirror is given bytes up to a boundary between characters and short escape sequences', () => {
+test('the mirror is given bytes up to a boundary between characters and short escape sequences', () => {
   const at = text => p.mirrorSafeLength(Buffer.from(text, 'latin1'));
   assert.equal(at('abc'), 3);
   assert.equal(at('ab\xc3'), 2, 'the first byte of é');
@@ -104,7 +104,7 @@ test('S8: the mirror is given bytes up to a boundary between characters and shor
   assert.equal(at(''), 0);
 });
 
-test('S8: the byte log slices by absolute offset and forgets what was parsed', () => {
+test('the byte log slices by absolute offset and forgets what was parsed', () => {
   const log = new p.ByteLog();
   log.append(Buffer.from('hello '));
   log.append(Buffer.from('world'));
@@ -127,7 +127,7 @@ test('frames are at most 64 KB, cut without regard to characters', () => {
   assert.deepEqual(p.cutFrames(Buffer.alloc(0)), []);
 });
 
-test('S10: the budget counts lines × columns × 12 plus queued bytes, and cuts the least recently shown first, never the screen', () => {
+test('the budget counts lines × columns × 12 plus queued bytes, and cuts the least recently shown first, never the screen', () => {
   const mb = 1024 * 1024;
   const terminal = (id, lines, shownAt, queued = 0) => ({ id, lines, rows: 24, cols: 100, queued, shownAt });
   assert.equal(p.memoryEstimate({ lines: 1000, cols: 100, queued: 5 }), 1000 * 100 * 12 + 5);
@@ -143,7 +143,7 @@ test('S10: the budget counts lines × columns × 12 plus queued bytes, and cuts 
   assert.deepEqual(Object.fromEntries(all), { a: 0, b: 0 });
 });
 
-test('S10: repeated halving above 1 GB stops at 100 lines (from 50,000 after 9 checks, 90 s) and never raises a limit', () => {
+test('repeated halving above 1 GB stops at 100 lines (from 50,000 after 9 checks, 90 s) and never raises a limit', () => {
   let limit = 50_000;
   const steps = [];
   for (let i = 0; i < 20; i++) steps.push(limit = p.halvedScrollback(limit));
@@ -206,7 +206,7 @@ test('control: the daemon proves itself only after the pty host did, sends no Or
   const key = randomBytes(32);
   const host = await standIn(key, { onRequest: () => ({ ok: false, error: 'too many terminals' }) });
   try {
-    const daemon = await client.PtyHostClient.connect({ port: host.port, key, daemonPort: 8790 });
+    const daemon = await client.PtyHostClient.connect({ port: host.port, key, daemonPort: 8840 });
     assert.equal(host.state.daemonProven, true);
     assert.deepEqual(host.state.origins, [undefined], 'no Origin header on /control');
     const ticket = daemon.ticket({ terminal: 't1', tab: 'tab', session: 's' });
@@ -221,7 +221,7 @@ test('control: a pty host with another key or a wrong proof is refused, and the 
     const key = randomBytes(32);
     const host = await standIn(options.key ?? key, options);
     try {
-      await assert.rejects(client.PtyHostClient.connect({ port: host.port, key, daemonPort: 8790 }), client.PtyHostProofError);
+      await assert.rejects(client.PtyHostClient.connect({ port: host.port, key, daemonPort: 8840 }), client.PtyHostProofError);
       assert.deepEqual(host.state.received, ['hello'], 'no prove message');
       assert.equal(host.state.daemonProven, false);
     } finally { host.close(); }
@@ -233,7 +233,7 @@ test('control: another protocol version is refused by the daemon, whether the pt
   for (const options of [{ protocol: p.ptyProtocolVersion + 1 }, { protocol: p.ptyProtocolVersion + 1, protocolError: true }]) {
     const host = await standIn(key, options);
     try {
-      const error = await client.PtyHostClient.connect({ port: host.port, key, daemonPort: 8790 }).then(() => undefined, e => e);
+      const error = await client.PtyHostClient.connect({ port: host.port, key, daemonPort: 8840 }).then(() => undefined, e => e);
       assert.ok(error instanceof client.PtyHostProtocolError, String(error));
       assert.equal(error.protocol, p.ptyProtocolVersion + 1);
       assert.match(error.message, new RegExp(`protocol ${p.ptyProtocolVersion + 1}; this daemon speaks ${p.ptyProtocolVersion}`));
@@ -242,11 +242,11 @@ test('control: another protocol version is refused by the daemon, whether the pt
   }
 });
 
-test('review LOW: closing the control connection to a pty host that does not answer the close frame ends within about 2 seconds', { timeout: 60_000 }, async () => {
+test('closing the control connection to a pty host that does not answer the close frame ends within about 2 seconds', { timeout: 60_000 }, async () => {
   const key = randomBytes(32);
   const host = await standIn(key, { deafAfterReady: true });
   try {
-    const daemon = await client.PtyHostClient.connect({ port: host.port, key, daemonPort: 8790 });
+    const daemon = await client.PtyHostClient.connect({ port: host.port, key, daemonPort: 8840 });
     const started = Date.now();
     await daemon.close();
     const took = Date.now() - started;

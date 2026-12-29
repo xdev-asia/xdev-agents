@@ -1,9 +1,9 @@
-import type { AccountUsage } from '../../account-usage';
-import { quotaRows } from '../../quota-rows';
+import type { AccountUsage } from '../account-usage';
+import { quotaRows } from '../quota-rows';
 
 /**
- * The numbers behind a quota bar on the Accounts page. `used` is a percentage of the window (the extension's tree shows the
- * same), clamped to 0 to 100 for the bar; the tone follows its 70 and 90 marks.
+ * The numbers behind a quota bar on the Accounts page. `used` is a percentage of the window, clamped to 0 to 100 for the bar; the tone
+ * changes at 70 and 90.
  */
 
 export type QuotaTone = 'ok' | 'warn' | 'danger';
@@ -19,13 +19,6 @@ export interface QuotaBar {
   full: boolean;
   /** When the window resets, relative to `now`: `resets in 2 h 10 min`; empty when the reading has no reset time. One that has reset says so. */
   reset: string;
-}
-
-export interface QuotaView {
-  /** `none`: no reading yet (or not a Claude account); `signedOut` and `unavailable` come from the reading itself. */
-  state: 'none' | 'signedOut' | 'unavailable' | 'ok';
-  bars: QuotaBar[];
-  plan?: string;
 }
 
 export function quotaTone(used: number): QuotaTone {
@@ -53,11 +46,10 @@ export function resetText(resetsAt: number | undefined, full: boolean, now: numb
   return `${full ? 'available again in' : 'resets in'} ${duration(left)}`;
 }
 
-export function quotaBars(usage: AccountUsage | undefined, now: number): QuotaView {
-  if (!usage) return { state: 'none', bars: [] };
-  const plan = usage.plan;
-  // A reading outlives its windows: one that has reset stays in view at 0%, as in the extension's tree.
-  const bars = quotaRows(usage.windows, usage.observedAt === undefined || usage.signedOut ? [] : undefined)
+/** The bars of a reading; none without one. A reading outlives its windows: one that has reset stays in view at 0%. */
+export function quotaBars(usage: AccountUsage | undefined, now: number): QuotaBar[] {
+  if (!usage) return [];
+  return quotaRows(usage.windows, usage.observedAt === undefined ? [] : undefined)
     .filter(window => Number.isFinite(window.used))
     .map(window => {
       const used = Math.min(100, Math.max(0, Number(window.used.toFixed(1))));
@@ -67,8 +59,4 @@ export function quotaBars(usage: AccountUsage | undefined, now: number): QuotaVi
         valueText: full ? 'Full' : `${used}% used`, reset: window.idle ? 'reset · starts with next use' : resetText(window.resetsAt, full, now)
       };
     });
-  if (bars.length) return { state: 'ok', bars, ...(plan ? { plan } : {}) };
-  if (usage.signedOut) return { state: 'signedOut', bars: [], ...(plan ? { plan } : {}) };
-  if (usage.unavailable) return { state: 'unavailable', bars: [], ...(plan ? { plan } : {}) };
-  return { state: 'none', bars: [], ...(plan ? { plan } : {}) };
 }

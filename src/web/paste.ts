@@ -1,8 +1,8 @@
 /**
- * Paste into a terminal (spec part 3.5, Paste). The page pastes with xterm.js `paste()`, which wraps the text in bracketed-paste
+ * Paste into a terminal. The page pastes with xterm.js `paste()`, which wraps the text in bracketed-paste
  * marks when the program turned that mode on. Before that, the end-of-paste mark is removed from the text, so pasted text cannot
  * end the paste early and run the rest as typed input; a paste above 1 MB is refused. The same rule as `pasteText` in
- * `../pty-protocol.ts`, which cannot be bundled into the page (it uses Buffer).
+ * `../daemon/pty-protocol.ts`, which cannot be bundled into the page (it uses Buffer).
  */
 
 /** ESC [ 2 0 1 ~ */

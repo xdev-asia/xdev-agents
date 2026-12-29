@@ -1,7 +1,7 @@
-// The pty host as its own detached process (docs/specs/2026-12-12-standalone-web-design.md, parts 3.5 and 3.10): it outlives
-// the daemon, a new daemon finds it by ptyhost.json and lists its terminals (check 8), a stale ptyhost.json is replaced, a
+// The pty host as its own detached process: it outlives
+// the daemon, a new daemon finds it by ptyhost.json and lists its terminals, a stale ptyhost.json is replaced, a
 // program on the recorded port that cannot prove itself is refused, and after the pty host ends the records reopen each
-// provider's session (check 8).
+// provider's session.
 const assert = require('node:assert/strict');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
@@ -14,7 +14,7 @@ const { WebSocketServer } = require('ws');
 const harness = require(join(__dirname, '..', 'e2e', 'pty-harness.cjs'));
 const { waitUntil, client, protocol, cli, dist, daemonPort } = harness;
 const { terminalLaunch } = require(join(__dirname, '..', 'dist', 'terminal-launch.js'));
-const { readOpenTerminals, sessionArguments } = require(join(__dirname, '..', 'dist', 'terminal-restore.js'));
+const { sessionArguments } = require(join(__dirname, '..', 'dist', 'terminal-restore.js'));
 
 // The library the daemon's loader picks (@lydell/node-pty, then node-pty).
 const skip = harness.ptyLibrary().skip ?? false;
@@ -107,7 +107,7 @@ test('a stale ptyhost.json is replaced by a new pty host; a second one does not 
   }
 });
 
-test('a live program on the recorded port that cannot prove itself is refused and not replaced (the squatter of port Q)', async () => {
+test('a live program on the recorded port that cannot prove itself is refused and not replaced (a squatter)', async () => {
   const { data, key } = dataFolder();
   const squatter = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   try {
@@ -123,7 +123,7 @@ test('a live program on the recorded port that cannot prove itself is refused an
   }
 });
 
-test('review HIGH 1: a pty host that does not finish the handshake in time, or answers the upgrade with another status, is kept: ensurePtyHost fails and starts none', { timeout: 60_000 }, async () => {
+test('a pty host that does not finish the handshake in time, or answers the upgrade with another status, is kept: ensurePtyHost fails and starts none', { timeout: 60_000 }, async () => {
   const { data, key } = dataFolder();
   const { createServer } = require('node:http');
   // Accepts the WebSocket and never answers the hello: a busy pty host.
@@ -147,7 +147,7 @@ test('review HIGH 1: a pty host that does not finish the handshake in time, or a
   }
 });
 
-test('review HIGH 1: nothing listening on the recorded port of a live pid (ECONNREFUSED) replaces ptyhost.json with a new pty host started outside the data folder', { skip, timeout: 60_000 }, async () => {
+test('nothing listening on the recorded port of a live pid (ECONNREFUSED) replaces ptyhost.json with a new pty host started outside the data folder', { skip, timeout: 60_000 }, async () => {
   const { data, key } = dataFolder();
   let pid;
   try {
@@ -160,7 +160,7 @@ test('review HIGH 1: nothing listening on the recorded port of a live pid (ECONN
     pid = daemon.pid;
     assert.notEqual(pid, process.pid);
     assert.equal(client.findPtyHost(data).pid, pid);
-    // review LOW: the pty host's working folder is not the data folder, so the folder can be moved or removed (Windows locks a cwd).
+    // The pty host's working folder is not the data folder, so the folder can be moved or removed (Windows locks a cwd).
     if (process.platform === 'win32') {
       const moved = `${data}-moved`;
       require('node:fs').renameSync(data, moved);
@@ -186,37 +186,31 @@ function standIn(folder, provider) {
   return file;
 }
 
-test('check 8: after the pty host ended, the records reopen Claude with --resume <id>, Codex with resume --last, and Gemini without session arguments', { skip, timeout: 90_000 }, async () => {
+test('after the pty host ended, the terminals reopen Claude with --resume <id>, Codex with resume --last, and Gemini without session arguments', { skip, timeout: 90_000 }, async () => {
   const { data } = dataFolder();
   const h = await harness.startHost();
   try {
     const sessionId = randomUUID();
     const profiles = {
-      claude: { provider: 'claude', name: 'A', configDir: join(data, 'claude', 'a') },
-      codex: { provider: 'codex', name: 'B', configDir: join(data, 'codex', 'b') },
-      gemini: { provider: 'gemini', name: 'C', configDir: join(data, 'gemini', 'c') }
+      claude: { provider: 'claude', name: 'A', folder: join(data, 'claude', 'a'), configDir: join(data, 'claude', 'a', 'home') },
+      codex: { provider: 'codex', name: 'B', folder: join(data, 'codex', 'b'), configDir: join(data, 'codex', 'b', 'home') },
+      gemini: { provider: 'gemini', name: 'C', folder: join(data, 'gemini', 'c'), configDir: join(data, 'gemini', 'c', 'home') }
     };
     // A saved Claude conversation, and a Codex session of the account.
     mkdirSync(join(profiles.claude.configDir, 'projects', 'folder'), { recursive: true });
     writeFileSync(join(profiles.claude.configDir, 'projects', 'folder', `${sessionId}.jsonl`), '{}\n');
     mkdirSync(join(profiles.codex.configDir, 'sessions', '2026'), { recursive: true });
     mkdirSync(profiles.gemini.configDir, { recursive: true });
-    const records = readOpenTerminals([
-      { id: randomUUID(), profileId: `claude:${randomUUID()}`, bypass: false, sessionId },
-      { id: randomUUID(), profileId: `codex:${randomUUID()}`, bypass: false },
-      { id: randomUUID(), profileId: `gemini:${randomUUID()}`, bypass: false }
-    ]);
     const expected = { claude: ['--resume', sessionId], codex: ['-c', 'cli_auth_credentials_store=file', 'resume', '--last'], gemini: [] };
-    for (const record of records) {
-      const provider = record.profileId.split(':')[0];
-      const profile = profiles[provider];
-      const args = await sessionArguments(profile, record, true);
+    for (const [provider, profile] of Object.entries(profiles)) {
+      const terminalId = randomUUID();
+      const args = await sessionArguments(profile, provider === 'claude' ? sessionId : undefined, true);
       const launch = terminalLaunch({
-        profile, action: 'open', platform: process.platform, systemRoot: process.env.SystemRoot, cli: standIn(data, provider), remote: false,
-        session: { args, terminalId: record.id }, cwd: data
+        profile, action: 'open', platform: process.platform, systemRoot: process.env.SystemRoot, cli: standIn(data, provider),
+        session: { args, terminalId }, cwd: data
       });
       const info = await h.daemon.request('open', { options: { ...launch, cols: 120, rows: 24 } });
-      assert.equal(info.env.XDEV_AI_TERMINAL_ID, record.id, 'the record\'s id is the terminal\'s stable key');
+      assert.equal(info.env.XDEV_AGENTS_TERMINAL_ID, terminalId, 'the id that is remembered is the terminal\'s stable key');
       const tab = await h.tab(info.id, { cols: 120 });
       await tab.waitFor(`argv ${JSON.stringify(expected[provider])}`, 30_000);
     }

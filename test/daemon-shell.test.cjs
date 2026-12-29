@@ -8,10 +8,11 @@ const { test, describe, before, after } = require('node:test');
 const { JSDOM } = require('jsdom');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { provenRequest } = require('../dist/daemon/cli.js');
-const { connectEvents, createApi, DaemonLink, splitCode, startSession, storageKey, unprovenMessage } =require('../dist/daemon/web/session.js');
+const { connectEvents, createApi, DaemonLink, sessionTexts, splitCode, startSession } = require('../dist/web/session.js');
+const { storageKeys: { session: storageKey } } = require('../dist/names.js');
 const { token } = require('../dist/daemon/auth.js');
 
-// The shell's part of spec part 3.10 (src/daemon/web/session.ts, which the React page runs): `#code=` leaves the address before the
+// The sign-in of the page (src/web/session.ts, which the React page runs): `#code=` leaves the address before the
 // trade, the secret is kept in sessionStorage, and the shell proves the daemon before it sends the secret again on reconnect.
 
 function post(port, path, body) {
@@ -48,7 +49,7 @@ function loadShell(url, port, { impostor } = {}) {
   startSession(env).then(start => {
     if (start.status !== 'ready') { status = start.message; return; }
     handle = connectEvents(env, start.session, {
-      onState(state) { if (state === 'unproven') status = unprovenMessage; if (state === 'open') status = 'Connected.'; },
+      onState(state) { if (state === 'unproven') status = sessionTexts(undefined).unproven; if (state === 'open') status = 'Connected.'; },
       onMessage() {}
     });
   });
@@ -64,7 +65,7 @@ async function until(check, ms = 30_000) {
   }
 }
 
-describe('shell session (part 3.10)', () => {
+describe('shell session', () => {
   let data, daemon, key;
   before(async () => {
     data = mkdtempSync(join(tmpdir(), 'xdev-shell-'));
@@ -86,7 +87,7 @@ describe('shell session (part 3.10)', () => {
     const stored = JSON.parse(shell.window.sessionStorage.getItem(storageKey));
     assert.ok(stored.secret && stored.id);
     assert.equal(shell.sockets[0].address, `ws://127.0.0.1:${daemon.port}/ws`);
-    assert.deepEqual([...shell.sockets[0].protocols], ['xdev.v1', `xdev.auth.${stored.secret}`]);
+    assert.deepEqual([...shell.sockets[0].protocols], ['xdev-agents.v1', `xdev-agents.auth.${stored.secret}`]);
     assert.ok(shell.calls.some(c => c.path === '/api/session/verify'), 'the daemon was proven before the first connect');
     shell.close();
   });
@@ -124,7 +125,7 @@ describe('shell session (part 3.10)', () => {
     shell.close();
   });
 
-  test('review 7: every code= leaves the hash, even with other parts, and the other parts stay', async () => {
+  test('every code= leaves the hash, even with other parts, and the other parts stay', async () => {
     const shell = loadShell(`http://127.0.0.1:${daemon.port}/?q=1#a=1&code=${await code()}&b=2`, daemon.port);
     await until(() => shell.sockets.length === 1);
     assert.equal(shell.calls[0].path, '/api/session');
@@ -139,13 +140,13 @@ describe('shell session (part 3.10)', () => {
     assert.deepEqual(splitCode('#code=bad code&k=v'), { code: '', rest: 'k=v' }, 'a malformed code is dropped and not traded');
     // A hash with a code that is not well formed: it leaves the address, and nothing is sent.
     const bad = loadShell(`http://127.0.0.1:${daemon.port}/#code=bad%20code&k=v`, daemon.port);
-    await until(() => /xdev-ai open/.test(bad.status()));
+    await until(() => /xdev-agents open/.test(bad.status()));
     assert.equal(bad.window.location.hash, '#k=v');
     assert.equal(bad.calls.length, 0);
     bad.close();
   });
 
-  test('review 4: after a failed call or a reconnect, the next call proves the daemon first and sends no secret when the proof fails', async () => {
+  test('after a failed call or a reconnect, the next call proves the daemon first and sends no secret when the proof fails', async () => {
     const start = await startSession({
       location: new JSDOM('', { url: `http://127.0.0.1:${daemon.port}/#code=${await code()}` }).window.location,
       history: { replaceState() {} }, storage: new JSDOM('', { url: `http://127.0.0.1:${daemon.port}/` }).window.sessionStorage, crypto: webcrypto,
@@ -197,18 +198,17 @@ describe('shell session (part 3.10)', () => {
     assert.ok(sent.every(s => !s.secret));
   });
 
-  test('a page without a code and without a session asks for xdev-ai open and connects nothing', async () => {
+  test('a page without a code and without a session asks for xdev-agents open and connects nothing', async () => {
     const shell = loadShell(`http://127.0.0.1:${daemon.port}/`, daemon.port);
-    await until(() => /xdev-ai open/.test(shell.status()));
+    await until(() => /xdev-agents open/.test(shell.status()));
     assert.equal(shell.sockets.length, 0);
     assert.equal(shell.calls.length, 0);
     shell.close();
   });
 });
 
-describe('the way back in names the app menu in the desktop app (desktop spec, section 6)', () => {
+describe('the way back in names the app menu in the desktop app', () => {
   const { ResourceLoader } = require('jsdom');
-  const { desktopSignedOutMessage, desktopUnprovenMessage, desktopRefusedCodeMessage, signedOutMessage, sessionTexts } = require('../dist/daemon/web/session.js');
 
   /** A jsdom window whose navigator.userAgent is `userAgent`, and an env over it whose fetch is `fetch`. */
   function envFor(userAgent, hash, fetch) {
@@ -221,26 +221,26 @@ describe('the way back in names the app menu in the desktop app (desktop spec, s
   }
   const agents = {
     browser: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/150.0 Safari/537.36',
-    desktop: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/150.0 Electron/45.7.0 Safari/537.36 XDevAIDesktop/0.42.0'
+    desktop: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/150.0 Electron/45.7.0 Safari/537.36 xDevAgentsDesktop/0.42.0'
   };
   const refuse = async () => ({ ok: false, status: 401, json: async () => ({}) });
 
   for (const [name, userAgent] of Object.entries(agents)) {
-    const desktop = name === 'desktop';
+    const desktop = name === 'desktop', texts = sessionTexts(userAgent);
     test(`${name}: the signed-out, refused-code, and unproven texts`, async () => {
       const signedOut = envFor(userAgent, '', () => { throw new Error('no request without a code or a session'); });
       assert.equal(signedOut.window.navigator.userAgent, userAgent);
       const first = await startSession(signedOut.env);
       assert.equal(first.status, 'signed-out');
-      assert.equal(first.message, desktop ? desktopSignedOutMessage : signedOutMessage);
-      assert.equal(/Run xdev-ai open/.test(first.message), !desktop);
+      assert.equal(first.message, texts.signedOut);
+      assert.equal(/Run xdev-agents open/.test(first.message), !desktop);
       assert.equal(/Choose Sign in again in the app menu/.test(first.message), desktop);
       signedOut.window.close();
 
       const refused = envFor(userAgent, `#code=${'A'.repeat(43)}`, refuse);
       const second = await startSession(refused.env);
       assert.equal(second.status, 'signed-out');
-      assert.equal(second.message, desktop ? desktopRefusedCodeMessage : 'The code was not accepted. Run xdev-ai open again.');
+      assert.equal(second.message, texts.refusedCode);
       assert.equal(/Choose Sign in again in the app menu/.test(second.message), desktop);
       refused.window.close();
 
@@ -248,32 +248,33 @@ describe('the way back in names the app menu in the desktop app (desktop spec, s
       unproven.window.sessionStorage.setItem(storageKey, JSON.stringify({ id: 'i', secret: 's' }));
       const third = await startSession(unproven.env);
       assert.equal(third.status, 'unproven');
-      assert.equal(third.message, desktop ? desktopUnprovenMessage : unprovenMessage);
-      assert.equal(/Run xdev-ai open/.test(third.message), !desktop);
+      assert.equal(third.message, texts.unproven);
+      assert.equal(/Run xdev-agents open/.test(third.message), !desktop);
       unproven.window.close();
     });
   }
 
   test('no user agent means the browser texts', () => {
-    assert.equal(sessionTexts(undefined).signedOut, signedOutMessage);
+    assert.deepEqual(sessionTexts(undefined), sessionTexts(agents.browser));
   });
 
-  test('every text names xdev-ai open in a browser and the app menu in the desktop app', () => {
+  test('every text names xdev-agents open in a browser and the app menu in the desktop app', () => {
     const browser = sessionTexts(agents.browser), desktop = sessionTexts(agents.desktop);
     assert.deepEqual(Object.keys(desktop).sort(), Object.keys(browser).sort());
     assert.ok(Object.keys(browser).length >= 8);
-    for (const [name, text] of Object.entries(browser)) assert.match(text, /xdev-ai open/, `browser ${name}`);
+    for (const [name, text] of Object.entries(browser)) assert.match(text, /xdev-agents open/, `browser ${name}`);
     for (const [name, text] of Object.entries(desktop)) {
-      assert.doesNotMatch(text, /xdev-ai open/, `desktop ${name}`);
+      assert.doesNotMatch(text, /xdev-agents open/, `desktop ${name}`);
       assert.match(text, /app menu/, `desktop ${name}`);
     }
   });
 
-  test('the page has no "xdev-ai open" text outside session.ts: every one comes from sessionTexts', () => {
+  test('the page has no "xdev-agents open" text outside session.ts: every one comes from sessionTexts', () => {
     const { readdirSync, readFileSync } = require('node:fs');
-    const ui = join(__dirname, '..', 'src', 'daemon', 'web', 'ui');
-    for (const file of readdirSync(ui).filter(name => /\.tsx?$/.test(name))) {
-      assert.doesNotMatch(readFileSync(join(ui, file), 'utf8'), /xdev-ai open/, file);
+    const page = join(__dirname, '..', 'src', 'web'), files = readdirSync(page).filter(name => /\.tsx?$/.test(name) && name !== 'session.ts');
+    assert.ok(files.length > 10);
+    for (const file of files) {
+      assert.doesNotMatch(readFileSync(join(page, file), 'utf8'), /xdev-agents open|commandName\} open/, file);
     }
   });
 });

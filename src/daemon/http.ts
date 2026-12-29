@@ -1,26 +1,24 @@
-import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
+import { appName, commandName } from '../names';
 import { AccountsError, type DaemonAccounts } from './accounts';
 import { Challenges, FailureLimit, isToken, OneTimeCodes, proof, redact, sameProof, type Sessions } from './auth';
 import { ProjectsError, type DaemonProjects } from './projects';
 import { SettingsError, type DaemonSettings } from './settings';
 import { TerminalsError, type DaemonTerminals } from './terminals';
-import { viewThemePath } from './view-bridge';
-import { viewNames, viewPage } from './views';
 import { shellHtml, webAssets } from './web-shell';
 import { attachSocketServer, type SocketServer } from './ws';
 
-/** Spec parts 3.3 and 3.10: the daemon's HTTP server for the shell, and the local endpoints of `xdev-ai`. */
+/** The daemon's HTTP server for the page, and the local endpoints of the command. */
 
 export const bodyLimit = 2 * 1024 * 1024;
 
 /**
  * Who may call a route:
  * - `static`: anyone on the canonical origin; static files, no data.
- * - `bootstrap`: the shell before it holds a secret; the request must carry the shell's Origin.
- * - `local`: the `xdev-ai` command; refused when the request has any Origin header, guarded by the mutual HMAC.
+ * - `bootstrap`: the page before it holds a secret; the request must carry the page's Origin.
+ * - `local`: the `xdev-agents` command; refused when the request has any Origin header, guarded by the mutual HMAC.
  * - `session`: needs the session secret. Every path not listed with another access is this.
  */
 export type Access = 'static' | 'bootstrap' | 'local' | 'session';
@@ -30,11 +28,10 @@ export interface DaemonContext {
   key: Buffer;
   version: string;
   sessions: Sessions;
-  mediaFolder: string;
-  /** The built page (`app.js`, `app.css`); `dist/daemon/web` beside this file by default. */
+  /** The built page (`app.js`, `app.css`); `dist/web` by default. */
   webFolder?: string;
   log(line: string): void;
-  /** Port of the pty host when one runs, for the shell's connect-src; `terminals.port` when the daemon holds terminals. */
+  /** Port of the pty host when one runs, for the page's connect-src; `terminals.port` when the daemon holds terminals. */
   ptyPort?: number;
   /** The terminals of the pty host (terminals.ts); without it the terminals API answers 503. */
   terminals?: DaemonTerminals;
@@ -97,27 +94,15 @@ function readJson(request: IncomingMessage, limit = bodyLimit): Promise<Record<s
 }
 
 /**
- * The CSP of the shell page: like the operations web's, no inline script, frames from the daemon only. `connect-src` names the
- * daemon's `/ws` and, once a pty host runs, its port for the terminal streams (`ws://127.0.0.1:Q/term/<id>`). `style-src` also
+ * The CSP of the page: no inline script and no frames. `connect-src` names the
+ * daemon's `/ws` and, once a pty host runs, its port for the terminal streams (`ws://127.0.0.1:<port>/term/<id>`). `style-src` also
  * allows inline styles: xterm.js writes `<style>` elements of its own (the scrollbar, the cell size, the theme colours), which
  * `style-src 'self'` blocks. Only styles are widened; `script-src` stays `'self'`, so injected markup still runs no script.
  */
 export function shellCsp(port: number, ptyPort?: number): string {
   const connect = [`'self'`, `ws://127.0.0.1:${port}`, ...(ptyPort ? [`ws://127.0.0.1:${ptyPort}`] : [])].join(' ');
-  return `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ${connect}; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+  return `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ${connect}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }
-
-/**
- * The CSP of a view frame, as part 3.4 gives it: sandboxed, opaque origin, scripts by nonce and from /media/. Without `allow-forms`
- * a browser fires no submit event, and the buttons of the views' forms do nothing; `form-action 'none'` keeps a form from sending anything.
- */
-export function viewCsp(port: number, nonce: string): string {
-  return `sandbox allow-scripts allow-forms; default-src 'none'; form-action 'none'; script-src 'nonce-${nonce}' http://127.0.0.1:${port}/media/; style-src http://127.0.0.1:${port}/media/`;
-}
-
-const mediaTypes: Record<string, string> = {
-  '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml',
-};
 
 /** The bearer secret of a request, if any. */
 function bearer(request: IncomingMessage): string | undefined {
@@ -143,7 +128,7 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
   const sockets = attachSocketServer(context);
   const ptyPort = () => context.terminals?.port ?? context.ptyPort;
 
-  // A session that passes 12 idle hours or 7 days ends as a sign-out does: its /ws sockets close and its streams on port Q end.
+  // A session that passes 12 idle hours or 7 days ends as a sign-out does: its /ws sockets close and its terminal streams end.
   const sweep = setInterval(() => {
     for (const id of context.sessions.expire()) {
       context.log('session: a session expired');
@@ -169,13 +154,13 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
     try {
       return await action(context.accounts);
     } catch (error) {
-      if (error instanceof AccountsError || error instanceof TerminalsError || error instanceof ProjectsError) throw new HttpError(error.status, error.message);
+      if (error instanceof AccountsError || error instanceof TerminalsError) throw new HttpError(error.status, error.message);
       throw error;
     }
   }
 
   /** Runs a projects action, turning its refusals into HTTP errors. */
-  async function projects<T>(action: (projects: DaemonProjects) => Promise<T>): Promise<T> {
+  async function projects<T>(action: (projects: DaemonProjects) => Promise<T> | T): Promise<T> {
     if (!context.projects) throw new HttpError(503, 'This daemon runs without projects.');
     try {
       return await action(context.projects);
@@ -185,14 +170,13 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
     }
   }
 
-  /** Runs a settings action; `project` is the request's project, which must be one the user added (404 for any other path). */
-  async function settings<T>(project: unknown, action: (settings: DaemonSettings, project: string | undefined) => Promise<T> | T): Promise<T> {
-    if (!context.settings || !context.projects) throw new HttpError(503, 'This daemon runs without settings.');
+  /** Runs a settings action, turning its refusals into HTTP errors. */
+  function settings<T>(action: (settings: DaemonSettings) => T): T {
+    if (!context.settings) throw new HttpError(503, 'This daemon runs without settings.');
     try {
-      const path = project === undefined || project === null ? undefined : context.projects.known(project);
-      return await action(context.settings, path);
+      return action(context.settings);
     } catch (error) {
-      if (error instanceof ProjectsError || error instanceof SettingsError) throw new HttpError(error.status, error.message);
+      if (error instanceof SettingsError) throw new HttpError(error.status, error.message);
       throw error;
     }
   }
@@ -214,44 +198,18 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
         const name = match![1];
         if (!(webAssets as readonly string[]).includes(name)) throw new HttpError(404, 'Not found.');
         let body: Buffer;
-        try { body = await readFile(join(context.webFolder ?? join(__dirname, 'web'), name)); } catch { throw new HttpError(404, 'Not found.'); }
+        try { body = await readFile(join(context.webFolder ?? join(__dirname, '..', 'web'), name)); } catch { throw new HttpError(404, 'Not found.'); }
         send(r, 200, body, name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
-      },
-    },
-    {
-      // Built with the page, and served under /media/: the CSP of a view frame takes styles from there only.
-      method: 'GET', path: viewThemePath, access: 'static',
-      async handle(_q, r) {
-        let body: Buffer;
-        try { body = await readFile(join(context.webFolder ?? join(__dirname, 'web'), 'view-theme.css')); } catch { throw new HttpError(404, 'Not found.'); }
-        send(r, 200, body, mediaTypes['.css']);
-      },
-    },
-    {
-      method: 'GET', path: /^\/media\/([A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*(\.js|\.css|\.png|\.svg))$/, access: 'static',
-      async handle(_q, r, match) {
-        const name = match![1], ext = match![3];
-        let body: Buffer;
-        try { body = await readFile(join(context.mediaFolder, name)); } catch { throw new HttpError(404, 'Not found.'); }
-        send(r, 200, body, mediaTypes[ext]);
-      },
-    },
-    {
-      method: 'GET', path: /^\/view\/([a-z]+)$/, access: 'static',
-      handle(_q, r, match) {
-        if (!viewNames.includes(match![1])) throw new HttpError(404, 'Not found.');
-        const nonce = randomBytes(16).toString('base64');
-        send(r, 200, viewPage(match![1], context.port, nonce), 'text/html; charset=utf-8', { 'Content-Security-Policy': viewCsp(context.port, nonce) });
       },
     },
     {
       method: 'POST', path: '/api/session', access: 'bootstrap',
       async handle(q, r) {
-        if (trades.blocked()) throw new HttpError(429, 'Too many failed codes. Wait a minute and run xdev-ai open again.');
+        if (trades.blocked()) throw new HttpError(429, `Too many failed codes. Wait a minute and run ${commandName} open again.`);
         const body = await readJson(q, 4096);
         if (!codes.take(body.code)) {
           trades.fail();
-          throw new HttpError(401, 'The code is not valid. Run xdev-ai open again.');
+          throw new HttpError(401, `The code is not valid. Run ${commandName} open again.`);
         }
         const { id, secret } = context.sessions.create();
         context.log('session: a code was traded for a session');
@@ -285,8 +243,8 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       async handle(q, r) {
         await localProof(q);
         json(r, 200, { version: context.version, pid: process.pid, port: context.port, sessions: context.sessions.count, uptimeSeconds: Math.round(process.uptime()),
-          // For `xdev-ai status`: where the terminals listen, where they should from the next start on, and why they do not run.
-          ptyPort: ptyPort() ?? null, terminalPort: context.settings?.terminalPort() ?? 0, terminalsProblem: context.terminals?.problem ?? null,
+          // For `xdev-agents status`: where the terminals listen, where they should from the next start on, and why they do not run.
+          ptyPort: ptyPort() ?? null, terminalPort: context.settings?.terminalPort() ?? null, terminalsProblem: context.terminals?.problem ?? null,
           terminalPortProblem: context.settings?.terminalPortProblem() ?? null });
       },
     },
@@ -314,7 +272,7 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
         json(r, 200, { ended: true });
       },
     },
-    // Terminals (part 3.5): the daemon opens and closes them in the pty host and gives tickets; their output goes from port Q to the tab.
+    // Terminals: the daemon opens and closes them in the pty host and gives tickets; their output goes from the pty host's port to the tab.
     { method: 'GET', path: '/api/terminals', access: 'session', handle: async (_q, r) => json(r, 200, await terminals(t => t.list())) },
     {
       method: 'POST', path: '/api/terminals/open', access: 'session',
@@ -325,7 +283,7 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       async handle(q, r) {
         const body = await readJson(q, 4096);
         const session = context.sessions.check(bearer(q));
-        if (!session) throw new HttpError(401, 'Sign in with xdev-ai open.');
+        if (!session) throw new HttpError(401, `Sign in with ${commandName} open.`);
         json(r, 200, await terminals(t => t.ticket(body.terminal, body.tab, session.id)));
       },
     },
@@ -337,7 +295,7 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       method: 'POST', path: '/api/terminals/resize', access: 'session',
       async handle(q, r) { const body = await readJson(q, 4096); await terminals(t => t.resize(body.terminal, body.cols, body.rows)); json(r, 200, {}); },
     },
-    // Accounts and quota (parts 3.5 to 3.8): the terminal accounts of the data folder, a Claude account's quota, and the CLI of an account in a terminal.
+    // Accounts and quota: the accounts of the data folder, a Claude account's quota, and the CLI of an account in a terminal.
     { method: 'GET', path: '/api/accounts', access: 'session', handle: async (_q, r) => json(r, 200, await accounts(a => a.list())) },
     {
       method: 'POST', path: '/api/accounts/add', access: 'session',
@@ -355,7 +313,7 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       method: 'POST', path: '/api/accounts/open', access: 'session',
       async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await accounts(a => a.open(body))); },
     },
-    // Projects and trust (part 3.8): the folders and .code-workspace files of the page, and trust.json.
+    // Projects and trust: the folders of the page, and trust.json.
     { method: 'GET', path: '/api/projects', access: 'session', handle: async (_q, r) => json(r, 200, await projects(p => p.list())) },
     {
       method: 'POST', path: '/api/projects/add', access: 'session',
@@ -369,18 +327,10 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       method: 'POST', path: '/api/projects/trust', access: 'session',
       async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await projects(p => p.trust(body))); },
     },
-    // Settings (part 3.7): the xdevAi.* settings of package.json with their values at the user and workspace levels.
-    {
-      method: 'GET', path: '/api/settings', access: 'session',
-      async handle(q, r) {
-        const project = new URL(q.url ?? '/', 'http://127.0.0.1').searchParams.get('project') ?? undefined;
-        json(r, 200, { settings: await settings(project, (s, path) => s.list(path)) });
-      },
-    },
+    { method: 'GET', path: '/api/settings', access: 'session', handle: (_q, r) => json(r, 200, { settings: settings(s => s.list()) }) },
     {
       method: 'POST', path: '/api/settings/set', access: 'session',
-      // A value may be up to 20,000 characters (checkSettingValue).
-      async handle(q, r) { const body = await readJson(q, 64 * 1024); json(r, 200, await settings(body.project, (s, path) => s.apply(body, path))); },
+      async handle(q, r) { const body = await readJson(q, 64 * 1024); json(r, 200, settings(s => s.apply(body))); },
     },
   ];
 
@@ -399,7 +349,7 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('Cache-Control', 'no-store');
-    response.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    response.setHeader('X-Frame-Options', 'DENY');
     const method = request.method ?? 'GET';
     let pathname: string;
     try { pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname; } catch { throw new HttpError(400, 'Bad request.'); }
@@ -421,13 +371,13 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
     if (access === 'local') {
       if (requestOrigin !== undefined) throw new HttpError(403, 'Local endpoints refuse requests from a page.');
     } else {
-      // Origin: null (a sandboxed view frame) and every other origin are refused; a request with a body must carry it.
-      if (requestOrigin !== undefined && requestOrigin !== origin()) throw new HttpError(403, 'Requests are accepted only from the xDev AI page.');
-      if (method !== 'GET' && method !== 'HEAD' && requestOrigin === undefined) throw new HttpError(403, 'Requests with a body must come from the xDev AI page.');
+      // Origin: null (a sandboxed frame) and every other origin are refused; a request with a body must carry it.
+      if (requestOrigin !== undefined && requestOrigin !== origin()) throw new HttpError(403, `Requests are accepted only from the ${appName} page.`);
+      if (method !== 'GET' && method !== 'HEAD' && requestOrigin === undefined) throw new HttpError(403, `Requests with a body must come from the ${appName} page.`);
     }
     if (access === 'session' && !context.sessions.check(bearer(request))) {
       response.setHeader('WWW-Authenticate', 'Bearer');
-      throw new HttpError(401, 'Sign in with xdev-ai open.');
+      throw new HttpError(401, `Sign in with ${commandName} open.`);
     }
     if (!found) throw new HttpError(404, 'Not found.');
     if ('methodMismatch' in found) throw new HttpError(405, 'Method not allowed.');

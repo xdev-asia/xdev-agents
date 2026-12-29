@@ -13,12 +13,12 @@ const { proof, token } = require('../dist/daemon/auth.js');
 const { findPtyHost } = require('../dist/daemon/pty-client.js');
 const { ptyLibrary } = require('../e2e/pty-harness.cjs');
 
-// The start logic of `xdev-ai`, moved out of cli.ts so the desktop app can call it without the CLI
-// (docs/specs/2026-12-15-desktop-app-design.md, section 4; checks D4, D5, D6, D20).
+// The start logic of `xdev-agents`, moved out of cli.ts so the desktop app can call it without the CLI
+//.
 
 const mainScript = join(__dirname, '..', 'dist', 'daemon', 'main.js');
 
-/** Starts the real daemon the way `xdev-ai start` does: node main.js, detached, no stdio. */
+/** Starts the real daemon the way `xdev-agents start` does: node main.js, detached, no stdio. */
 function spawnReal(data, port) {
   const args = [mainScript, '--data', data, ...(port === undefined ? [] : ['--port', String(port)])];
   spawn(process.execPath, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
@@ -209,7 +209,7 @@ describe('one daemon for a data folder', () => {
 });
 
 describe('importing starts nothing', () => {
-  test('D20: with argv ["start"], requiring daemon-start.js and desktop/daemon-link.js spawns no process, prints nothing, writes no file', () => {
+  test('with argv ["start"], requiring daemon-start.js spawns no process, prints nothing, writes no file', () => {
     const work = mkdtempSync(join(tmpdir(), 'xdev-import-'));
     const scripts = mkdtempSync(join(tmpdir(), 'xdev-import-script-'));
     const cwd = join(work, 'cwd'), home = join(work, 'home');
@@ -224,7 +224,6 @@ describe('importing starts nothing', () => {
         for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) cp[name] = () => { spawned++; throw new Error('spawn is not allowed on import: ' + name); };
         process.argv = [process.argv[0], 'start'];
         require(${JSON.stringify(dist + '/daemon/daemon-start.js')});
-        require(${JSON.stringify(dist + '/desktop/daemon-link.js')});
         process.stdout.write('SPAWNED=' + spawned);
       `);
       const env = { ...process.env, LOCALAPPDATA: home, APPDATA: home, HOME: home, USERPROFILE: home, XDG_DATA_HOME: home, XDG_CONFIG_HOME: home };

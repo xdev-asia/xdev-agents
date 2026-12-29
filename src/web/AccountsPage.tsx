@@ -1,20 +1,18 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { Banner, Button, DataTable, Dialog, EmptyState, Field, IconButton, Meter, PageHeader, Segmented, Select, Tag } from '@xdev-asia/ui';
-import { providers, type AccountsAnswer, type LaunchAction, type OpenAnswer, type Provider, type ProjectsAnswer, type PublicAccount, type PublicProject } from '../api-types';
-import { quotaBars } from '../quota';
+import { Banner, Button, DataTable, Dialog, EmptyState, Field, IconButton, Meter, PageHeader, Segmented, Select } from '@xdev-asia/ui';
+import { providers, type AccountsAnswer, type LaunchAction, type OpenAnswer, type Provider, type ProjectsAnswer, type PublicAccount, type PublicProject } from './api-types';
+import { quotaBars } from './quota';
 import { ConfirmDialog, Loaded, messageOf, notify, useApi, useLoad, type ConfirmRequest } from './common';
 
 const providerName = (id: string): string => providers.find(provider => provider.id === id)?.name ?? id;
 
 function Quota({ account }: { account: PublicAccount }): ReactNode {
   if (account.provider !== 'claude') return <span className="app-muted">Quota is shown for Claude Code accounts.</span>;
-  const view = quotaBars(account.quota, Date.now());
-  if (view.state === 'signedOut') return <span className="app-muted">Signed out. Use Sign in to read the quota.</span>;
-  if (view.state === 'unavailable') return <span className="app-muted">The quota is not available now.</span>;
-  if (view.state === 'none') return <span className="app-muted">No quota reading yet.</span>;
+  const bars = quotaBars(account.quota, Date.now());
+  if (!bars.length) return <span className="app-muted">No quota reading yet.</span>;
   return (
     <div className="app-meters">
-      {view.bars.map(bar => (
+      {bars.map(bar => (
         <div key={bar.label} className="app-meter">
           <Meter label={bar.label} value={bar.used} tone={bar.tone} fill valueText={bar.valueText} />
           {bar.reset ? <span className="app-muted app-small">{bar.reset}</span> : null}
@@ -91,17 +89,16 @@ const actionOptions: Array<{ value: LaunchAction; label: string }> = [
 /** Opens a terminal of an account in a project's folder: open, bypass (asks once more), or sign in. */
 function OpenTerminalDialog({ account, projects, onClose, onOpened }: { account: PublicAccount; projects: PublicProject[]; onClose: () => void; onOpened: (terminal: string) => void }): ReactNode {
   const api = useApi();
-  const usable = projects.filter(project => !project.missing && project.folders.length > 0);
+  const usable = projects.filter(project => !project.missing);
   const [action, setAction] = useState<LaunchAction>('open');
   const [projectPath, setProjectPath] = useState(usable[0]?.path ?? '');
   const project = usable.find(item => item.path === projectPath);
-  const [folderChoice, setFolderChoice] = useState('');
   const [typed, setTyped] = useState('');
   const [step, setStep] = useState<'form' | 'bypass'>('form');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const folder = project ? (project.folders.includes(folderChoice) ? folderChoice : project.folders[0]) : typed.trim();
+  const folder = project ? project.path : typed.trim();
   const needsFolder = action !== 'signIn';
   const blocked = action === 'bypass' && !!project && !project.trusted;
   const cli = providerName(account.provider);
@@ -111,7 +108,7 @@ function OpenTerminalDialog({ account, projects, onClose, onOpened }: { account:
     setError('');
     try {
       const answer = await api.post<OpenAnswer>('/api/accounts/open', {
-        account: account.id, action, ...(folder ? { cwd: folder } : {}), ...(project ? { project: project.path } : {})
+        account: account.id, action, ...(folder ? { cwd: folder } : {})
       });
       notify(action === 'signIn' ? 'Sign-in terminal opened.' : 'Terminal opened.');
       onOpened(answer.terminal.id);
@@ -153,20 +150,16 @@ function OpenTerminalDialog({ account, projects, onClose, onOpened }: { account:
         <Segmented label="What to start" options={actionOptions} value={action} onChange={value => { setAction(value as LaunchAction); setError(''); }} />
         {usable.length ? (
           <Select
-            label="Project" value={projectPath} onChange={event => { setProjectPath(event.target.value); setFolderChoice(''); }}
+            label="Project" value={projectPath} onChange={event => setProjectPath(event.target.value)}
             options={[...usable.map(item => ({ value: item.path, label: item.name })), { value: '', label: 'No project, type a folder' }]}
           />
         ) : null}
-        {project && project.folders.length > 1 ? (
-          <Select label="Folder" value={folder} onChange={event => setFolderChoice(event.target.value)} options={project.folders.map(item => ({ value: item, label: item }))} />
-        ) : null}
-        {project && project.folders.length === 1 ? <p className="app-muted app-mono app-path">{project.folders[0]}</p> : null}
-        {!project ? (
+        {project ? <p className="app-muted app-mono app-path">{project.path}</p> : (
           <Field
             label="Folder" mono value={typed} onChange={event => setTyped(event.target.value)} placeholder="C:\work\app or /home/me/app"
             hint={action === 'signIn' ? 'Leave empty to sign in from your home folder.' : 'The absolute path of an existing folder.'}
           />
-        ) : null}
+        )}
         {action === 'bypass' ? (
           <Banner tone={blocked ? 'danger' : 'warn'} title={blocked ? 'This project is not trusted' : 'The CLI will not ask before it acts'}>
             {blocked ? 'Trust it on the Projects page first. A bypass session opens only in a trusted folder.' : 'You are asked once more before it opens.'}
@@ -178,11 +171,11 @@ function OpenTerminalDialog({ account, projects, onClose, onOpened }: { account:
   );
 }
 
-export function AccountsPage({ onOpened, startAdding = false }: { onOpened: (terminal: string) => void; startAdding?: boolean }): ReactNode {
+export function AccountsPage({ onOpened }: { onOpened: (terminal: string) => void }): ReactNode {
   const api = useApi();
   const { state, reload } = useLoad(() => api.get<AccountsAnswer>('/api/accounts'), []);
   const projects = useLoad(() => api.get<ProjectsAnswer>('/api/projects'), []);
-  const [adding, setAdding] = useState(startAdding);
+  const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState<PublicAccount | null>(null);
   const [opening, setOpening] = useState<PublicAccount | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
@@ -230,15 +223,7 @@ export function AccountsPage({ onOpened, startAdding = false }: { onOpened: (ter
                     columns={[
                       {
                         key: 'name', header: 'Account', label: 'Account',
-                        cell: account => (
-                          <div className="app-cell">
-                            <span className="app-strong">{account.name}</span>
-                            <span className="app-tags">
-                              {account.quota?.plan ? <Tag>{account.quota.plan}</Tag> : null}
-                              {account.disabled ? <Tag tone="warn">Disabled</Tag> : null}
-                            </span>
-                          </div>
-                        )
+                        cell: account => <span className="app-strong">{account.name}</span>
                       },
                       { key: 'quota', header: 'Quota', label: 'Quota', cell: account => <Quota account={account} /> },
                       {

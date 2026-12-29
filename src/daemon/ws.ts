@@ -1,16 +1,16 @@
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
+import { protocols as names } from '../names';
 import { redact, type Sessions } from './auth';
 
 /**
- * The shell's one WebSocket, `/ws` (spec part 3.3). The browser cannot add headers to a WebSocket, so the secret
- * comes as the subprotocol `xdev.auth.<secret>` beside `xdev.v1`; the daemon answers with `xdev.v1` only, so the
- * secret is never echoed. Channels: `events`, `ui` (shell-ui.ts: the dialogs), `view:<name>` (project-core.ts: the frames of a project).
+ * The page's one WebSocket, `/ws`. The browser cannot add headers to a WebSocket, so the secret comes in a subprotocol of its own beside
+ * the one of the page; the daemon answers with the page's only, so the secret is never echoed. It has one channel, `events`.
  */
 
-export const subprotocol = 'xdev.v1';
-const authPrefix = 'xdev.auth.';
+export const subprotocol = names.page;
+const authPrefix = names.pageSecret;
 
 export interface SocketContext {
   port: number;
@@ -19,24 +19,13 @@ export interface SocketContext {
   log(line: string): void;
 }
 
-/** One connected page. */
-export interface ShellClient {
-  send(channel: string, message: Record<string, unknown>): void;
-}
-
-export type ChannelHandler = (message: Record<string, unknown>, client: ShellClient) => void;
-
 export interface SocketServer {
-  /** What answers the messages of a channel. One handler for a channel; `events` is answered here. */
-  on(channel: string, handler: ChannelHandler): void;
-  onConnect(listener: (client: ShellClient) => void): void;
-  onDisconnect(listener: (client: ShellClient) => void): void;
   upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void;
-  /** Sends a message on a channel to every connected shell. */
+  /** Sends a message on a channel to every connected page. */
   broadcast(channel: string, message: Record<string, unknown>): void;
   closeSession(id: string): void;
   closeAll(code?: number, reason?: string): void;
-  /** Closes every shell socket for a daemon stop, cutting off any that do not answer within a second. */
+  /** Closes every socket for a daemon stop, cutting off any that do not answer within a second. */
   shutdown(): Promise<void>;
   readonly count: number;
 }
@@ -55,13 +44,6 @@ function offered(request: IncomingMessage): string[] {
 
 export function attachSocketServer(context: SocketContext): SocketServer {
   const bySession = new Map<WebSocket, string>();
-  const handlers = new Map<string, ChannelHandler>();
-  const connected: ((client: ShellClient) => void)[] = [];
-  const disconnected: ((client: ShellClient) => void)[] = [];
-  /** A page's message must not end the daemon: what a handler throws is logged. */
-  const guarded = (run: () => void) => {
-    try { run(); } catch (error) { context.log(`ws: ${redact(error instanceof Error ? error.message : String(error))}`); }
-  };
   const server = new WebSocketServer({
     noServer: true,
     maxPayload: 2 * 1024 * 1024,
@@ -81,30 +63,19 @@ export function attachSocketServer(context: SocketContext): SocketServer {
     if (!session) { context.log('ws: refused an upgrade without a valid session'); return refuse(socket, 401); }
     server.handleUpgrade(request, socket, head, client => {
       bySession.set(client, session.id);
-      const shell: ShellClient = { send(channel, message) { if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ ...message, channel })); } };
       client.on('error', (error: Error) => context.log(`ws: ${redact(error.message)}`));
-      client.on('close', () => {
-        bySession.delete(client);
-        for (const listener of disconnected) guarded(() => listener(shell));
-      });
+      client.on('close', () => bySession.delete(client));
       client.on('message', (data: unknown) => {
-        let message: Record<string, unknown>;
+        let message: { channel?: unknown; type?: unknown } | null;
         try { message = JSON.parse(String(data)); } catch { return; }
-        if (!message || typeof message !== 'object' || Array.isArray(message)) return;
-        if (message.channel === 'events' && message.type === 'ping') client.send(JSON.stringify({ channel: 'events', type: 'pong' }));
-        const handler = typeof message.channel === 'string' ? handlers.get(message.channel) : undefined;
-        if (handler) guarded(() => handler(message, shell));
+        if (message?.channel === 'events' && message.type === 'ping') client.send(JSON.stringify({ channel: 'events', type: 'pong' }));
       });
       client.send(JSON.stringify({ channel: 'events', type: 'hello', version: context.version }));
-      for (const listener of connected) guarded(() => listener(shell));
     });
   }
 
   return {
     upgrade,
-    on(channel, handler) { handlers.set(channel, handler); },
-    onConnect(listener) { connected.push(listener); },
-    onDisconnect(listener) { disconnected.push(listener); },
     broadcast(channel, message) {
       const text = JSON.stringify({ channel, ...message });
       for (const client of bySession.keys()) if (client.readyState === WebSocket.OPEN) client.send(text);

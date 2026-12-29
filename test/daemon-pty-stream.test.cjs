@@ -1,5 +1,5 @@
 // The pty host with a stand-in pty, so that bytes, timing, and the mirror's queue are under the test's control
-// (docs/specs/2026-12-12-standalone-web-design.md, parts 3.5, 3.6, 3.10). Real ConPTY / node-pty runs are in
+//. Real ConPTY / node-pty runs are in
 // test/daemon-pty-host.test.cjs.
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -10,7 +10,6 @@ const { WebSocket, WebSocketServer } = require('ws');
 
 const harness = require(join(__dirname, '..', 'e2e', 'pty-harness.cjs'));
 const { startHost, upgradeStatus, waitUntil, client, protocol } = harness;
-const { QuotaSlots } = require(join(__dirname, '..', 'dist', 'quota-slots.js'));
 const { Terminal } = require('@xterm/headless');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -56,7 +55,7 @@ async function feed(h, id, pty, source, { chunk = 256 * 1024, queueLimit = 4 * 1
   }
 }
 
-test('S8: a tab that attaches while the mirror is behind gets the screen at the parse position, then exactly the bytes after it', async () => {
+test('a tab that attaches while the mirror is behind gets the screen at the parse position, then exactly the bytes after it', async () => {
   const h = await fakeHost();
   try {
     const info = await h.open('x');
@@ -85,7 +84,7 @@ test('S8: a tab that attaches while the mirror is behind gets the screen at the 
   }
 });
 
-test('S8 and check 6: a slow tab drops frames at 1 MB unsent, then gets the screen again and continues exactly from its offset; the fast tab and the pty are not held', async () => {
+test('a slow tab drops frames at 1 MB unsent, then gets the screen again and continues exactly from its offset; the fast tab and the pty are not held', async () => {
   const h = await fakeHost();
   try {
     const info = await h.open('x');
@@ -117,7 +116,7 @@ test('S8 and check 6: a slow tab drops frames at 1 MB unsent, then gets the scre
   }
 });
 
-test('review LOW: a resize sends no full screen to a tab that already holds more than 256 KB unsent; it gets it once it drained', { timeout: 90_000 }, async () => {
+test('a resize sends no full screen to a tab that already holds more than 256 KB unsent; it gets it once it drained', { timeout: 90_000 }, async () => {
   const h = await fakeHost();
   try {
     const info = await h.open('x');
@@ -147,7 +146,7 @@ test('review LOW: a resize sends no full screen to a tab that already holds more
   }
 });
 
-test('check 6: with the mirror\'s parsing held back, the pty is paused above 8 MB queued and resumed below 2 MB', async () => {
+test('with the mirror\'s parsing held back, the pty is paused above 8 MB queued and resumed below 2 MB', async () => {
   const h = await fakeHost();
   try {
     const info = await h.open('x');
@@ -176,7 +175,7 @@ test('check 6: with the mirror\'s parsing held back, the pty is paused above 8 M
   }
 });
 
-test('check 9: é in two writes and 😀 split 1 + 3 at a 64 KB frame boundary show as é😀 in the tab and in the mirror\'s serialized screen', async () => {
+test('é in two writes and 😀 split 1 + 3 at a 64 KB frame boundary show as é😀 in the tab and in the mirror\'s serialized screen', async () => {
   const h = await fakeHost();
   try {
     const info = await h.open('x');
@@ -208,7 +207,7 @@ test('check 9: é in two writes and 😀 split 1 + 3 at a 64 KB frame boundary s
   }
 });
 
-test('check 11: the size follows the tab that typed last; the other tab gets the size and the screen at that size', async () => {
+test('the size follows the tab that typed last; the other tab gets the size and the screen at that size', async () => {
   const h = await fakeHost();
   try {
     const info = await h.open('x');
@@ -236,7 +235,7 @@ test('check 11: the size follows the tab that typed last; the other tab gets the
   }
 });
 
-test('S4: the pty host refuses another Host (421), another Origin (403), and a missing, used, expired, or foreign ticket (401)', async () => {
+test('the pty host refuses another Host (421), another Origin (403), and a missing, used, expired, or foreign ticket (401)', async () => {
   const h = await fakeHost();
   try {
     const info = await h.open('x');
@@ -251,7 +250,7 @@ test('S4: the pty host refuses another Host (421), another Origin (403), and a m
     assert.equal(await status({ origin: 'null' }), 403);
     assert.equal(await status({ origin: undefined }), 403);
     assert.equal(await status({ protocols: [protocol.streamSubprotocol] }), 401, 'no ticket');
-    assert.equal(await status({ protocols: ticket().slice(1) }), 401, 'a ticket without xdev.v1');
+    assert.equal(await status({ protocols: ticket().slice(1) }), 401, 'a ticket without xdev-agents.v1');
     const once = ticket();
     assert.equal(await status({ protocols: once }), 101);
     assert.equal(await status({ protocols: once }), 401, 'a ticket is good once');
@@ -270,8 +269,8 @@ test('S4: the pty host refuses another Host (421), another Origin (403), and a m
   }
 });
 
-// Expiry itself, through the daemon, is tested in test/daemon-terminals.test.cjs (review MEDIUM 3).
-test('S4: the closeSession request closes the streams of one session; other sessions and the terminal go on', async () => {
+// Expiry itself, through the daemon, is tested in test/daemon-terminals.test.cjs.
+test('the closeSession request closes the streams of one session; other sessions and the terminal go on', async () => {
   const h = await fakeHost();
   try {
     const info = await h.open('x');
@@ -291,7 +290,7 @@ test('S4: the closeSession request closes the streams of one session; other sess
   }
 });
 
-test('control: a squatter on port Q is refused as on port P, a daemon without the key gets nothing, and the protocol version is checked', async () => {
+test('control: a squatter on the port is refused, a daemon without the key gets nothing, and the protocol version is checked', async () => {
   const key = randomBytes(32);
   // A squatter: answers the hello with a proof it cannot make.
   const squatter = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -349,7 +348,7 @@ test('control: a new daemon replaces the old one; the old connection\'s tickets 
   }
 });
 
-test('S10: the queued bytes count in the memory budget; the least recently shown terminal loses scrollback first, never its screen', async () => {
+test('the queued bytes count in the memory budget; the least recently shown terminal loses scrollback first, never its screen', async () => {
   const h = await fakeHost({ settings: { terminalMemoryMb: 16 } });
   try {
     const a = await h.open('a', [], { cols: 100, rows: 24 });
@@ -380,7 +379,7 @@ test('S10: the queued bytes count in the memory budget; the least recently shown
   }
 });
 
-test('S10: above 1 GB resident, every terminal\'s scrollback halves at each check, down to 100 lines', async () => {
+test('above 1 GB resident, every terminal\'s scrollback halves at each check, down to 100 lines', async () => {
   let resident = 2 * 1024 ** 3;
   const h = await fakeHost({ resident: () => resident });
   try {
@@ -404,31 +403,24 @@ test('S10: above 1 GB resident, every terminal\'s scrollback halves at each chec
   }
 });
 
-test('S11: the quota slots live in the pty host over a synchronous view of its terminals, ended-but-open ones included', async () => {
+test('the quota slots live in the pty host over a synchronous view of its terminals, ended-but-open ones included', async () => {
   const h = await fakeHost();
   try {
-    const dir = 'C:/accounts/claude-a';
-    const first = await h.daemon.request('reserveSlot', { configDir: dir, limit: 2 });
-    const second = await h.daemon.request('reserveSlot', { configDir: dir, limit: 2 });
+    const account = 'claude:a';
+    const first = await h.daemon.request('reserveSlot', { account, limit: 2 });
+    const second = await h.daemon.request('reserveSlot', { account, limit: 2 });
     assert.ok(first.slot && second.slot);
-    assert.deepEqual(await h.daemon.request('reserveSlot', { configDir: dir, limit: 2 }), {}, 'a third capturing terminal of one account gets no slot');
-    const one = await h.open('x', [], { env: { CLAUDE_CONFIG_DIR: dir, XDEV_AI_QUOTA_SLOT: first.slot }, keepOnExit: true });
-    await h.open('x', [], { env: { CLAUDE_CONFIG_DIR: dir, XDEV_AI_QUOTA_SLOT: second.slot } });
-    assert.deepEqual(h.host.liveSlots(), [{ slot: first.slot, configDir: dir }, { slot: second.slot, configDir: dir }]);
+    assert.deepEqual(await h.daemon.request('reserveSlot', { account, limit: 2 }), {}, 'a third capturing terminal of one account gets no slot');
+    const one = await h.open('x', [], { env: { XDEV_AGENTS_ACCOUNT: account, XDEV_AGENTS_QUOTA_SLOT: first.slot }, keepOnExit: true });
+    await h.open('x', [], { env: { XDEV_AGENTS_ACCOUNT: account, XDEV_AGENTS_QUOTA_SLOT: second.slot } });
+    assert.deepEqual(h.host.liveSlots(), [{ slot: first.slot, account }, { slot: second.slot, account }]);
     h.ptys[0].emit('exit', { exitCode: 0 });
     await sleep(20);
     assert.equal(h.host.list().find(terminal => terminal.id === one.id).exited.code, 0, 'ended, still open');
-    assert.deepEqual(await h.daemon.request('reserveSlot', { configDir: dir, limit: 2 }), {}, 'its slot still counts');
-    // The daemon's own view stays synchronous too: a registry next to the pty host built on PtyTerminals.live().
-    const terminals = new client.PtyTerminals(h.daemon);
-    await terminals.sync();
-    const registry = new QuotaSlots({ now: Date.now, live: () => terminals.live() });
-    registry.rebuild();
-    assert.equal(registry.size(dir), 2);
+    assert.deepEqual(await h.daemon.request('reserveSlot', { account, limit: 2 }), {}, 'its slot still counts');
     await h.daemon.request('close', { terminal: one.id });
     assert.equal(h.host.liveSlots().length, 1);
-    assert.ok((await h.daemon.request('reserveSlot', { configDir: dir, limit: 2 })).slot, 'a closed terminal gives its slot back');
-    assert.equal(terminals.live().length, 1, 'the daemon\'s view followed the close event');
+    assert.ok((await h.daemon.request('reserveSlot', { account, limit: 2 })).slot, 'a closed terminal gives its slot back');
   } finally {
     await h.close();
   }

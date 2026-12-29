@@ -1,7 +1,6 @@
 /**
- * The daemon's side of the control channel to the pty host (docs/specs/2026-12-12-standalone-web-design.md, parts 3.5, 3.10):
- * finding or starting the detached pty host, the mutual proof with daemon.key, requests and events, terminal tickets, and a
- * `HostTerminals` adapter with a synchronous view of the open terminals.
+ * The daemon's side of the control channel to the pty host: finding or starting the detached pty host, the mutual proof with
+ * daemon.key, requests and events, terminal tickets, and a synchronous view of the open terminals.
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -10,12 +9,11 @@ import { readFileSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
-import type { HostTerminals, TerminalClosed, TerminalEnv, TerminalExitReason, TerminalHandle, TerminalOptions } from '../host';
-import { emitter } from '../host-event';
-import { slotOf, type LiveTerminal } from '../quota-slots';
+import { emitter } from '../emitter';
 import type { ClosedInfo, OpenRequest, TerminalInfo } from './pty-host';
 import {
-  challenge, controlPath, controlSubprotocol, fromBase64, mintTicket, proof, ptyHostFile, ptyProtocolVersion, sameBytes, ticketKey, type PtySettings
+  challenge, controlPath, controlSubprotocol, fromBase64, mintTicket, proof, ptyHostFile, ptyProtocolVersion, sameBytes, ticketKey,
+  type PtySettings, type TerminalClosed, type TerminalEnv, type TerminalExit, type TerminalHandle
 } from './pty-protocol';
 
 /** Something on the pty host's port could not prove that it holds daemon.key: another program holds the port. */
@@ -38,9 +36,9 @@ export interface PtyControlRequests {
   show: { body: { terminal: string }; result: Record<string, never> };
   closeSession: { body: { session: string }; result: { closed: number } };
   settings: { body: { settings: Partial<PtySettings> }; result: PtySettings };
-  reserveSlot: { body: { configDir: string; limit: number }; result: { slot?: string; variable?: string } };
+  reserveSlot: { body: { account: string; limit: number }; result: { slot?: string } };
   releaseSlot: { body: { slot: string }; result: Record<string, never> };
-  slotCount: { body: { configDir: string }; result: { count: number } };
+  slotCount: { body: { account: string }; result: { count: number } };
   status: { body: Record<string, never>; result: { pid: number; port: number; protocol: number; version: string; terminals: number; settings: PtySettings } };
   shutdown: { body: Record<string, never>; result: Record<string, never> };
 }
@@ -49,7 +47,7 @@ export interface PtyControlRequests {
 export type PtyControlEvent =
   | { event: 'opened'; terminal: TerminalInfo }
   | { event: 'exited'; terminal: string; code: number }
-  | { event: 'closed'; terminal: string; exit: { code?: number; reason: TerminalExitReason } }
+  | { event: 'closed'; terminal: string; exit: TerminalExit }
   | { event: 'activity'; terminal: string };
 
 export interface PtyHostRecord {
@@ -181,7 +179,7 @@ export class PtyHostClient extends EventEmitter {
 
   /**
    * Connects to the pty host on `port`, proves itself, and checks the pty host's proof first: a program on the port that cannot
-   * answer gets nothing (PtyHostProofError), as `xdev-ai open` refuses a squatter on the daemon's port.
+   * answer gets nothing (PtyHostProofError), as the command refuses a squatter on the daemon's port.
    */
   static connect(options: { port: number; key: Buffer; daemonPort: number; timeoutMs?: number }): Promise<PtyHostClient> {
     return new Promise((resolve, reject) => {
@@ -310,19 +308,14 @@ export async function ensurePtyHost(options: { dataFolder: string; key: Buffer; 
 }
 
 /**
- * `HostTerminals` over the pty host (part 3.2). `open` returns at once with an id this side made; `list`, `find`, `envOf`, and
- * `live` read a copy kept in step by the control events, so they stay synchronous for the core and for `QuotaSlots`.
+ * The terminals of the pty host. `list`, `find`, and `envOf` read a copy kept in step by the control events, so they stay synchronous.
  */
-export class PtyTerminals implements HostTerminals {
+export class PtyTerminals {
   private readonly handles = new Map<string, TerminalHandle>();
-  private readonly opened = emitter<TerminalHandle>();
   private readonly closedEvent = emitter<TerminalClosed>();
-  /** Shows a terminal in the page; the daemon's shell sets it. */
-  onShow: ((id: string, preserveFocus: boolean) => void) | undefined;
-  readonly onDidOpen = this.opened.event;
   readonly onDidClose = this.closedEvent.event;
 
-  constructor(private client: PtyHostClient, private readonly size = { cols: 120, rows: 30 }) {
+  constructor(private client: PtyHostClient) {
     this.listen(client);
   }
 
@@ -348,39 +341,18 @@ export class PtyTerminals implements HostTerminals {
     }
   }
 
-  open(options: TerminalOptions): TerminalHandle {
-    const request: OpenRequest = {
-      id: randomUUID(), name: options.name, shellPath: options.shellPath ?? (process.platform === 'win32' ? 'powershell.exe' : process.env.SHELL || '/bin/sh'),
-      shellArgs: options.shellArgs ?? [], env: { ...(options.env ?? {}) }, cols: this.size.cols, rows: this.size.rows,
-      ...(options.cwd ? { cwd: options.cwd } : {})
-    };
-    const { handle, opened } = this.start(request);
-    opened.catch(() => undefined);
-    return handle;
-  }
-
   /** Opens a terminal and waits for the pty host's answer: the daemon's terminals API reports a refusal (too many terminals) to the page. */
-  async openAndWait(request: OpenRequest): Promise<TerminalInfo> {
-    return this.start(request).opened;
-  }
-
-  private start(request: OpenRequest): { handle: TerminalHandle; opened: Promise<TerminalInfo> } {
+  async open(request: OpenRequest): Promise<TerminalInfo> {
     const id = request.id ?? randomUUID();
     const env = { ...(request.env ?? {}) };
     const handle: TerminalHandle = { id, name: request.name, env };
     this.handles.set(id, handle);
-    const opened = this.client.request('open', { options: { ...request, id, env } }).then(
-      info => {
-        // A CLI that ended at once was reported closed before this answer came.
-        if (this.handles.get(id) === handle) this.opened.fire(handle);
-        return info;
-      },
-      error => {
-        this.forget(handle, { reason: 'process' });
-        throw error;
-      }
-    );
-    return { handle, opened };
+    try {
+      return await this.client.request('open', { options: { ...request, id, env } });
+    } catch (error) {
+      this.forget(handle, { reason: 'process' });
+      throw error;
+    }
   }
 
   list(): readonly TerminalHandle[] {
@@ -393,31 +365,6 @@ export class PtyTerminals implements HostTerminals {
 
   envOf(id: string): TerminalEnv | undefined {
     return this.handles.get(id)?.env;
-  }
-
-  /** The slot and account folder of each open terminal, for `QuotaSlots` next to the pty host. */
-  live(): LiveTerminal[] {
-    return this.list().map(handle => slotOf({ env: handle.env }));
-  }
-
-  closeWhere(match: (env: TerminalEnv) => boolean): number {
-    let count = 0;
-    for (const handle of this.handles.values()) {
-      if (!match(handle.env ?? {})) continue;
-      count++;
-      void this.client.request('close', { terminal: handle.id, reason: 'host' }).catch(() => undefined);
-    }
-    return count;
-  }
-
-  show(id: string, preserveFocus = false): void {
-    if (!this.handles.has(id)) return;
-    void this.client.request('show', { terminal: id }).catch(() => undefined);
-    this.onShow?.(id, preserveFocus);
-  }
-
-  sendText(id: string, text: string): void {
-    void this.client.request('write', { terminal: id, data: text }).catch(() => undefined);
   }
 
   private listen(client: PtyHostClient): void {
@@ -442,7 +389,7 @@ export class PtyTerminals implements HostTerminals {
     });
   }
 
-  private forget(handle: TerminalHandle, exit: { code?: number; reason: TerminalExitReason }): void {
+  private forget(handle: TerminalHandle, exit: TerminalExit): void {
     if (!this.handles.delete(handle.id)) return;
     this.closedEvent.fire({ handle, exit });
   }

@@ -1,11 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
+import { appName } from '../names';
 import { keyFile, proof, sameProof, token } from './auth';
 import { daemonFile, type DaemonInfo } from './paths';
 
 /**
- * Finding and starting the daemon, without the command line. `cli.ts` and the desktop app (`src/desktop/daemon-link.ts`) both call
+ * Finding and starting the daemon, without the command line. `cli.ts` and the desktop app both call
  * this; the app must never import `cli.ts`, whose `require.main === module` block would run in a bundle. Nothing here has an effect
  * on import: no `require.main` check, no spawn, no file write.
  */
@@ -53,7 +54,7 @@ export function readInfo(data: string): { info: DaemonInfo; key: Buffer } | unde
 }
 
 /**
- * Steps 1 to 3 of part 3.10, then `action`: the daemon proves itself first; only then does the command prove itself
+ * The mutual proof, then `action`: the daemon proves itself first; only then does the command prove itself
  * and send the request. Throws DaemonRefused when the program on the port cannot prove it holds daemon.key.
  */
 export async function provenRequest(port: number, key: Buffer, action: 'code' | 'status' | 'stop', timeoutMs = 5000): Promise<Record<string, unknown>> {
@@ -61,7 +62,7 @@ export async function provenRequest(port: number, key: Buffer, action: 'code' | 
   const hello = await post(port, '/local/hello', { challenge: clientChallenge }, timeoutMs);
   const daemonChallenge = hello.body.challenge;
   if (hello.status !== 200 || typeof daemonChallenge !== 'string' || !sameProof(hello.body.proof, proof(key, 'daemon', port, clientChallenge, daemonChallenge))) {
-    throw new DaemonRefused(`Something else holds port ${port}: it could not prove it is your xDev AI daemon. Nothing was opened. Stop that program, or start the daemon again.`);
+    throw new DaemonRefused(`Something else holds port ${port}: it could not prove it is your ${appName} daemon. Nothing was opened. Stop that program, or start the daemon again.`);
   }
   const answer = await post(port, `/local/${action}`, { challenge: daemonChallenge, proof: proof(key, 'client', port, daemonChallenge, clientChallenge) }, timeoutMs);
   if (answer.status !== 200) throw new Error(`The daemon refused ${action}: ${String(answer.body.error ?? answer.status)}`);
@@ -113,7 +114,7 @@ export interface EnsuredDaemon {
 }
 
 /**
- * Reuses the proven daemon of the data folder, or starts one with `spawnDaemon` and waits for it (as `xdev-ai start` does). Two
+ * Reuses the proven daemon of the data folder, or starts one with `spawnDaemon` and waits for it (as `xdev-agents start` does). Two
  * callers at once may both start one; the second process ends at the lock and `findDaemon` then finds the first, so neither throws.
  * Throws DaemonRefused for a program that holds the port without proof, DaemonStartFailed when nothing answers in time.
  */

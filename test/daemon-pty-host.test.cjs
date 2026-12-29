@@ -1,5 +1,4 @@
-// The pty host with real node-pty (ConPTY on Windows) and e2e/fake-pty-cli.cjs as the CLI: spec phase 1 checks 4, 5, 6, 9,
-// 10 (the part that runs without a person), 12, 13, and S9 (does pty.pause() hold the CLI under ConPTY?).
+// The pty host with real node-pty (ConPTY on Windows) and e2e/fake-pty-cli.cjs as the CLI.
 const assert = require('node:assert/strict');
 const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -18,7 +17,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const gotHex = text => [...text.matchAll(/got ([0-9a-f]+)/g)].map(match => match[1]).join('');
 const screens = tab => tab.messages.filter(message => message.type === 'screen');
 
-test('check 4: a terminal sends its output over its WebSocket and input reaches the CLI; no or an expired ticket is refused', { skip, timeout: 60_000 }, async () => {
+test('a terminal sends its output over its WebSocket and input reaches the CLI; no or an expired ticket is refused', { skip, timeout: 60_000 }, async () => {
   const h = await startHost();
   try {
     const info = await h.open('echo', ['one', 'two words']);
@@ -38,7 +37,7 @@ test('check 4: a terminal sends its output over its WebSocket and input reaches 
   }
 });
 
-test('check 5: a tab that attaches again gets the earlier output first, then new output; scrollback is cut at the set number of lines', { skip, timeout: 60_000 }, async () => {
+test('a tab that attaches again gets the earlier output first, then new output; scrollback is cut at the set number of lines', { skip, timeout: 60_000 }, async () => {
   const h = await startHost();
   try {
     assert.equal((await h.daemon.request('settings', { settings: { scrollbackLines: 500 } })).scrollbackLines, 500);
@@ -64,7 +63,7 @@ test('check 5: a tab that attaches again gets the earlier output first, then new
   }
 });
 
-test('check 6: a tab that reads nothing while the CLI writes 50 MB holds at most about 1 MB unsent, a second tab keeps getting output, the CLI is not paused', { skip, timeout: 240_000 }, async t => {
+test('a tab that reads nothing while the CLI writes 50 MB holds at most about 1 MB unsent, a second tab keeps getting output, the CLI is not paused', { skip, timeout: 240_000 }, async t => {
   const h = await startHost();
   try {
     const info = await h.open('flood', ['50']);
@@ -85,7 +84,7 @@ test('check 6: a tab that reads nothing while the CLI writes 50 MB holds at most
   }
 });
 
-test('S9: under this platform\'s pty, pty.pause() stops the CLI once the pipe fills, and resume() lets it go on', { skip, timeout: 60_000 }, async t => {
+test('under this platform\'s pty, pty.pause() stops the CLI once the pipe fills, and resume() lets it go on', { skip, timeout: 60_000 }, async t => {
   const { pty } = library;
   t.diagnostic(`library: ${library.name}`);
   const folder = mkdtempSync(join(tmpdir(), 'xdev-pty-pause-'));
@@ -113,7 +112,7 @@ test('S9: under this platform\'s pty, pty.pause() stops the CLI once the pipe fi
   }
 });
 
-test('check 9: é written as two bytes 50 ms apart and 😀 as 1 + 3 bytes arrive as é😀 in the tab and in the mirror', { skip, timeout: 60_000 }, async () => {
+test('é written as two bytes 50 ms apart and 😀 as 1 + 3 bytes arrive as é😀 in the tab and in the mirror', { skip, timeout: 60_000 }, async () => {
   const h = await startHost();
   try {
     const info = await h.open('bytes');
@@ -127,7 +126,7 @@ test('check 9: é written as two bytes 50 ms apart and 😀 as 1 + 3 bytes arriv
   }
 });
 
-test('check 10: Vietnamese text and emoji arrive as sent; a resize from 80x24 to 120x40 reaches the CLI and the mirror has 120 columns', { skip, timeout: 60_000 }, async t => {
+test('Vietnamese text and emoji arrive as sent; a resize from 80x24 to 120x40 reaches the CLI and the mirror has 120 columns', { skip, timeout: 60_000 }, async t => {
   const h = await startHost();
   try {
     const info = await h.open('vi');
@@ -146,7 +145,7 @@ test('check 10: Vietnamese text and emoji arrive as sent; a resize from 80x24 to
   }
 });
 
-test('check 12: a null env value removes the variable; closeWhere on an account\'s CLAUDE_CONFIG_DIR ends exactly its terminals with reason host', { skip, timeout: 60_000 }, async () => {
+test('a null env value removes the variable; closeWhere on an account ends exactly its terminals with reason host', { skip, timeout: 60_000 }, async () => {
   process.env.XDEV_PTY_REMOVE = 'from the pty host';
   const h = await startHost();
   try {
@@ -156,28 +155,23 @@ test('check 12: a null env value removes the variable; closeWhere on an account\
     await tab.waitFor('env XDEV_PTY_REMOVE=unset');
     const terminals = new client.PtyTerminals(h.daemon);
     await terminals.sync();
-    const opened = [];
-    terminals.onDidOpen(handle => opened.push(handle.id));
     const closed = [];
     terminals.onDidClose(event => closed.push(event));
-    const open = account => terminals.open({ name: account, shellPath: process.execPath, shellArgs: [cli, 'echo'], env: { CLAUDE_CONFIG_DIR: `/accounts/${account}` } });
-    const a1 = open('a');
-    const a2 = open('a');
-    const b = open('b');
-    await waitUntil(() => opened.length === 3, 10_000, 'three terminals open');
-    assert.equal(terminals.closeWhere(env => env.CLAUDE_CONFIG_DIR === '/accounts/a'), 2);
+    const open = account => terminals.open({ name: account, shellPath: process.execPath, shellArgs: [cli, 'echo'], env: { XDEV_AGENTS_ACCOUNT: account } });
+    const a1 = await open('a'), a2 = await open('a'), b = await open('b');
+    assert.deepEqual(await h.daemon.request('closeWhere', { env: { XDEV_AGENTS_ACCOUNT: 'a' } }), { closed: 2 });
     await waitUntil(() => closed.length === 2, 10_000, 'two closed');
     assert.deepEqual(closed.map(event => [event.handle.id, event.exit.reason]).sort(), [[a1.id, 'host'], [a2.id, 'host']].sort());
     assert.deepEqual(terminals.list().map(handle => handle.id).sort(), [checked.id, b.id].sort(), 'their records are gone; the others stay');
     assert.deepEqual(h.host.list().map(terminal => terminal.id).sort(), [checked.id, b.id].sort());
-    assert.equal(terminals.envOf(b.id).CLAUDE_CONFIG_DIR, '/accounts/b');
+    assert.equal(terminals.envOf(b.id).XDEV_AGENTS_ACCOUNT, 'b');
   } finally {
     delete process.env.XDEV_PTY_REMOVE;
     await h.close();
   }
 });
 
-test('check 13: a paste with ESC [ 2 0 1 ~ inside arrives without it; input over 1 MB is refused', { skip, timeout: 60_000 }, async () => {
+test('a paste with ESC [ 2 0 1 ~ inside arrives without it; input over 1 MB is refused', { skip, timeout: 60_000 }, async () => {
   const h = await startHost();
   try {
     const info = await h.open('echo');

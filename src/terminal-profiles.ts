@@ -23,44 +23,33 @@ const bypassArguments: Record<TerminalProvider, readonly string[]> = {
   gemini: ['--approval-mode=yolo']
 };
 
-export function terminalArguments(provider: TerminalProvider, launch: 'open' | 'signIn' | 'bypass', remote: boolean): string[] {
+export function terminalArguments(provider: TerminalProvider, launch: 'open' | 'signIn' | 'bypass'): string[] {
   const args = provider === 'codex' ? ['-c', 'cli_auth_credentials_store=file'] : [];
   if (launch === 'bypass') args.push(...bypassArguments[provider]);
-  if (launch === 'signIn' && provider === 'codex') {
-    args.push('login');
-    if (remote) args.push('--device-auth');
-  }
+  if (launch === 'signIn' && provider === 'codex') args.push('login');
   if (launch === 'signIn' && provider === 'claude') args.push('auth', 'login', '--claudeai');
   return args;
 }
 
-/** The workspace folders a terminal can start in, the active editor's folder first. */
-export function terminalFolderChoices<T>(folders: readonly T[], active: T | undefined): T[] {
-  return active !== undefined && folders.includes(active) ? [active, ...folders.filter(folder => folder !== active)] : [...folders];
-}
-
-/** Management details kept in each account's manifest next to its name. */
-export interface TerminalProfileMetadata {
-  /** Short labels for grouping and filtering, for example `work` or `team-a`. */
-  tags?: string[];
-  note?: string;
-  /** A disabled account keeps its sign-in but is left out of the Squad pool and of MCP account picks. */
-  disabled?: boolean;
+/** An account of a CLI: a name, and the folder the CLI keeps its sign-in in. */
+export interface TerminalProfile {
+  provider: TerminalProvider;
+  name: string;
+  /** The account's own folder, `<data>/accounts/<provider>/<uuid>`: what the app keeps of it. */
+  folder: string;
+  /** The folder the CLI keeps its sign-in, its settings and its history in. */
+  configDir: string;
   createdAt?: number;
   lastUsedAt?: number;
 }
 
-export interface TerminalProfile extends TerminalProfileMetadata {
-  provider: TerminalProvider;
-  name: string;
-  configDir: string;
+export function terminalProfileId(profile: Pick<TerminalProfile, 'provider' | 'folder'>): string {
+  return `${profile.provider}:${basename(profile.folder)}`;
 }
 
-export function terminalProfileId(profile: TerminalProfile): string {
-  return `${profile.provider}:${basename(profile.configDir)}`;
-}
-
-const manifestName = '.xdev-profile.json';
+const manifestName = 'account.json';
+/** The CLI's folder inside the account's own. */
+const homeName = 'home';
 const profileId = /^[a-f0-9-]{36}$/;
 
 export function validTerminalProfileName(name: unknown): name is string {
@@ -68,51 +57,33 @@ export function validTerminalProfileName(name: unknown): name is string {
     !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name);
 }
 
-export const maxTags = 10;
-export const maxNoteLength = 500;
-const tagPattern = /^[\p{L}\p{N}._-]{1,32}$/u;
-
-export function validTag(tag: unknown): tag is string {
-  return typeof tag === 'string' && tagPattern.test(tag);
+function checkedName(name: string): string {
+  const trimmed = name.trim();
+  if (!validTerminalProfileName(trimmed)) throw new Error('The name must be 1 to 80 characters on one line.');
+  return trimmed;
 }
 
-/** Trims, lowercases, and de-duplicates tags. Throws on a tag that is not 1 to 32 letters, digits, `.`, `_`, or `-`. */
-export function normalizeTags(tags: readonly unknown[]): string[] {
-  const result = [...new Set(tags.map(tag => typeof tag === 'string' ? tag.trim().toLowerCase() : tag))].filter(tag => tag !== '');
-  if (!result.every(validTag)) throw new Error('Use tags of 1 to 32 letters, digits, dots, underscores, or hyphens.');
-  if (result.length > maxTags) throw new Error(`Use at most ${maxTags} tags.`);
-  return result;
-}
+type Manifest = Pick<TerminalProfile, 'name' | 'createdAt' | 'lastUsedAt'>;
 
-export function normalizeNote(note: unknown): string {
-  if (typeof note !== 'string') throw new Error('The note must be text.');
-  const text = note.trim();
-  if (text.length > maxNoteLength) throw new Error(`Keep the note to ${maxNoteLength} characters.`);
-  if (/[\p{Cf}\p{Zl}\p{Zp}]|[^\P{Cc}\n\t]/u.test(text)) throw new Error('The note contains characters that are not allowed.');
-  return text;
-}
-
-interface Manifest extends TerminalProfileMetadata {
-  name: string;
-}
-
-function readMetadata(value: Record<string, unknown>): TerminalProfileMetadata {
-  const metadata: TerminalProfileMetadata = {};
-  if (Array.isArray(value.tags)) {
-    const tags = value.tags.filter(validTag).slice(0, maxTags);
-    if (tags.length) metadata.tags = tags;
-  }
-  if (typeof value.note === 'string' && value.note && value.note.length <= maxNoteLength) metadata.note = value.note;
-  if (value.disabled === true) metadata.disabled = true;
+/** The manifest of an account, or undefined when it is not one. A time that is no time is left out. */
+function readManifest(text: string): Manifest | undefined {
+  const value = JSON.parse(text) as Record<string, unknown> | null;
+  if (!value || typeof value !== 'object' || !validTerminalProfileName(value.name)) return undefined;
+  const manifest: Manifest = { name: value.name };
   for (const key of ['createdAt', 'lastUsedAt'] as const) {
     const time = value[key];
-    if (typeof time === 'number' && Number.isSafeInteger(time) && time > 0) metadata[key] = time;
+    if (typeof time === 'number' && Number.isSafeInteger(time) && time > 0) manifest[key] = time;
   }
-  return metadata;
+  return manifest;
 }
 
+/** The accounts of the data folder. */
 export class TerminalProfiles {
-  constructor(private readonly root: string) {}
+  private readonly root: string;
+
+  constructor(dataFolder: string) {
+    this.root = join(dataFolder, 'accounts');
+  }
 
   async list(provider?: TerminalProvider): Promise<TerminalProfile[]> {
     const results = await Promise.all((provider ? [provider] : terminalProviderIds).map(id => this.listProvider(id)));
@@ -127,57 +98,32 @@ export class TerminalProfiles {
     });
     const profiles = await Promise.all(entries
       .filter(entry => entry.isDirectory() && profileId.test(entry.name))
-      .map(async entry => {
-        const configDir = join(root, entry.name);
+      .map(async (entry): Promise<TerminalProfile | undefined> => {
+        const folder = join(root, entry.name);
         try {
-          const parsed = JSON.parse(await readFile(join(configDir, manifestName), 'utf8')) as unknown;
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
-          const value = parsed as Record<string, unknown>;
-          const name = value.name;
-          return validTerminalProfileName(name) ? { ...readMetadata(value), provider, name, configDir } : undefined;
+          const manifest = readManifest(await readFile(join(folder, manifestName), 'utf8'));
+          return manifest && { ...manifest, provider, folder, configDir: join(folder, homeName) };
         } catch (error) {
           if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
           throw error;
         }
       }));
-    return profiles.filter(profile => profile !== undefined).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+    return profiles.filter(profile => profile !== undefined).sort((a, b) => a.name.localeCompare(b.name));
   }
 
   async add(provider: TerminalProvider, name: string): Promise<TerminalProfile> {
-    name = name.trim();
-    if (!validTerminalProfileName(name)) {
-      throw new Error('Tên hồ sơ cần có từ 1 đến 80 ký tự và chỉ nằm trên một dòng.');
-    }
-    const root = join(this.root, provider);
-    const configDir = join(root, randomUUID());
-    await mkdir(root, { recursive: true, mode: 0o700 });
-    await mkdir(configDir, { mode: 0o700 });
-    const createdAt = Date.now();
-    await writeFile(join(configDir, manifestName), JSON.stringify({ name, createdAt }), { mode: 0o600, flag: 'wx' });
-    return { provider, name, configDir, createdAt };
+    const manifest: Manifest = { name: checkedName(name), createdAt: Date.now() };
+    const folder = join(this.root, provider, randomUUID());
+    const configDir = join(folder, homeName);
+    // The mode is for each folder that is made here.
+    await mkdir(configDir, { recursive: true, mode: 0o700 });
+    await writeFile(join(folder, manifestName), JSON.stringify(manifest), { mode: 0o600, flag: 'wx' });
+    return { ...manifest, provider, folder, configDir };
   }
 
   async rename(profile: TerminalProfile, name: string): Promise<void> {
-    name = name.trim();
-    if (!validTerminalProfileName(name)) {
-      throw new Error('Tên hồ sơ cần có từ 1 đến 80 ký tự và chỉ nằm trên một dòng.');
-    }
-    await this.update(profile, current => ({ ...current, name }));
-  }
-
-  /** Changes tags, note, or the disabled flag. `undefined` keeps a field; an empty list or note clears it. */
-  async setMetadata(
-    profile: TerminalProfile, change: { tags?: readonly unknown[]; note?: unknown; disabled?: boolean }
-  ): Promise<TerminalProfile> {
-    const tags = change.tags === undefined ? undefined : normalizeTags(change.tags);
-    const note = change.note === undefined ? undefined : normalizeNote(change.note);
-    return this.update(profile, current => {
-      const next = { ...current };
-      if (tags !== undefined) { if (tags.length) next.tags = tags; else delete next.tags; }
-      if (note !== undefined) { if (note) next.note = note; else delete next.note; }
-      if (change.disabled !== undefined) { if (change.disabled) next.disabled = true; else delete next.disabled; }
-      return next;
-    });
+    const checked = checkedName(name);
+    await this.update(profile, current => ({ ...current, name: checked }));
   }
 
   /** Records when the account was last opened. Failures are ignored because the time is informational. */
@@ -185,32 +131,30 @@ export class TerminalProfiles {
     await this.update(profile, current => ({ ...current, lastUsedAt: Date.now() })).catch(() => undefined);
   }
 
-  private async update({ provider, configDir }: TerminalProfile, change: (current: Manifest) => Manifest): Promise<TerminalProfile> {
-    const current = (await this.list(provider)).find(profile => profile.configDir === configDir);
-    if (!current) {
-      throw new Error('Không tìm thấy hồ sơ terminal.');
-    }
-    const { provider: _provider, configDir: _configDir, ...manifest } = current;
-    const next = change(manifest);
-    const temporaryManifest = join(configDir, `${randomUUID()}.tmp`);
-    try {
-      await writeFile(temporaryManifest, JSON.stringify(next), { mode: 0o600, flag: 'wx' });
-      await rename(temporaryManifest, join(configDir, manifestName));
-    } catch (error) {
-      await unlink(temporaryManifest).catch(() => undefined);
-      throw error;
-    }
-    return { ...readMetadata(next as unknown as Record<string, unknown>), name: next.name, provider, configDir };
+  /** The account as it is kept now; throws when it is not one of these. */
+  private async current({ provider, folder }: TerminalProfile): Promise<TerminalProfile> {
+    const found = (await this.list(provider)).find(profile => profile.folder === folder);
+    if (!found) throw new Error('This account is no longer available.');
+    return found;
   }
 
-  async remove({ provider, configDir }: TerminalProfile): Promise<void> {
-    const profile = (await this.list(provider)).find(candidate => candidate.configDir === configDir);
-    if (!profile) throw new Error('This terminal profile is no longer available.');
-    const root = await realpath(this.root);
-    const target = await realpath(profile.configDir);
-    if (target !== join(root, provider, basename(profile.configDir))) {
-      throw new Error('The terminal profile points outside its account directory.');
+  private async update(profile: TerminalProfile, change: (current: Manifest) => Manifest): Promise<void> {
+    const { name, createdAt, lastUsedAt, folder } = await this.current(profile);
+    const temporary = join(folder, `${randomUUID()}.tmp`);
+    try {
+      await writeFile(temporary, JSON.stringify(change({ name, createdAt, lastUsedAt })), { mode: 0o600, flag: 'wx' });
+      await rename(temporary, join(folder, manifestName));
+    } catch (error) {
+      await unlink(temporary).catch(() => undefined);
+      throw error;
     }
+  }
+
+  /** Deletes the account's own folder, with the sign-in and the history in it. */
+  async remove(profile: TerminalProfile): Promise<void> {
+    const { provider, folder } = await this.current(profile);
+    const target = await realpath(folder);
+    if (target !== join(await realpath(this.root), provider, basename(folder))) throw new Error('The account points outside its folder.');
     await rm(target, { recursive: true, force: false, maxRetries: 3 });
   }
 }
@@ -243,7 +187,7 @@ export async function findTerminalExecutable(provider: TerminalProvider, preferr
   return undefined;
 }
 
-export function terminalProfileEnv({ provider, configDir }: TerminalProfile): Record<string, string | null> {
+export function terminalProfileEnv({ provider, configDir }: Pick<TerminalProfile, 'provider' | 'configDir'>): Record<string, string | null> {
   if (provider === 'codex') return {
     CODEX_HOME: configDir,
     CODEX_API_KEY: null,

@@ -1,9 +1,10 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { protocols } from '../names';
 import { restrictToUser, writePrivateFile } from './private-file';
 
-/** Spec part 3.10: the key, the mutual proof, the one-time code, the session secret, and the limits around them. */
+/** The key, the mutual proof, the one-time code, the session secret, and the limits around them. */
 
 export const keyFile = 'daemon.key';
 export const sessionsFile = 'sessions.json';
@@ -54,8 +55,8 @@ function sha256(text: string): string {
 
 /**
  * Daemon challenges of `/local/hello`: each good once, for `ttlMs`, and at most `max` outstanding. When `max` are open, the
- * oldest is dropped: `xdev-ai` sends its proof right after its hello, so a local process that floods hellos cannot keep it out
- * (refusing new hellos instead would let one process block `xdev-ai` for 30 seconds).
+ * oldest is dropped: `xdev-agents` sends its proof right after its hello, so a local process that floods hellos cannot keep it out
+ * (refusing new hellos instead would let one process block `xdev-agents` for 30 seconds).
  */
 export class Challenges {
   private readonly open = new Map<string, { client: string; expires: number }>();
@@ -252,11 +253,13 @@ export function sessionProof(hashHex: string, port: number, id: string, challeng
   return createHmac('sha256', Buffer.from(hashHex, 'hex')).update(['session', String(port), id, challenge].join('|')).digest('base64url');
 }
 
+/** A session secret or a ticket behind its subprotocol prefix. */
+const secretProtocol = new RegExp(`(${[protocols.pageSecret, protocols.ticket].map(prefix => prefix.replaceAll('.', '\\.')).join('|')})[A-Za-z0-9_.-]*`, 'g');
+
 /** Removes a session secret from text before it is logged or sent in an error. */
 export function redact(text: string): string {
   return text
-    .replace(/xdev\.auth\.[A-Za-z0-9_-]*/g, 'xdev.auth.[redacted]')
-    .replace(/xdev\.ticket\.[A-Za-z0-9_.-]*/g, 'xdev.ticket.[redacted]')
+    .replace(secretProtocol, '$1[redacted]')
     .replace(/(Bearer\s+)[^\s,"']+/gi, '$1[redacted]')
     .replace(/(code=)[A-Za-z0-9_-]+/g, '$1[redacted]');
 }

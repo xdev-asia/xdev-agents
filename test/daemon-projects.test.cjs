@@ -1,12 +1,11 @@
-// The daemon's projects and trust API (docs/specs/2026-12-12-standalone-web-design.md, part 3.8; the Projects page of phase 1):
-// the folders and .code-workspace files in <data>/projects.json, kept as the user gave them, and the trust of their folders in
+// The daemon's projects and trust API:
+// the folders in <data>/projects.json, kept as the user gave them, and the trust of their folders in
 // <data>/trust.json, the file `isTrusted` reads. Every route needs the session.
 const assert = require('node:assert/strict');
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } = require('node:fs');
 const { request } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join, sep } = require('node:path');
-const { pathToFileURL } = require('node:url');
 const { test, describe } = require('node:test');
 
 const { startDaemon } = require('../dist/daemon/main.js');
@@ -50,7 +49,7 @@ function shell(port, secret) {
     list: () => call(port, '/api/projects', { headers }),
     add: path => post('/api/projects/add', { path }),
     remove: path => post('/api/projects/remove', { path }),
-    trust: (path, trusted, folders) => post('/api/projects/trust', { path, trusted, ...(folders ? { folders } : {}) }),
+    trust: (path, trusted) => post('/api/projects/trust', { path, trusted }),
   };
 }
 
@@ -89,51 +88,42 @@ describe('the projects API', () => {
       assert.deepEqual((await t.page.list()).json, { projects: [], warnings: [] });
       const app = join(t.work, 'app');
       mkdirSync(app);
-      // `..` is kept: the path is not made canonical, so the workspace key matches the one VS Code makes.
+      // `..` is kept: the path is not made canonical.
       const given = `${t.work}${sep}other${sep}..${sep}app`;
       mkdirSync(join(t.work, 'other'));
       const added = await t.page.add(given);
       assert.equal(added.status, 200, added.text);
-      assert.deepEqual(added.json.project, { path: given, name: 'app', kind: 'folder', folders: [given], trusted: false, missing: false });
+      assert.deepEqual(added.json.project, { path: given, name: 'app', trusted: false, missing: false });
       assert.deepEqual(added.json.warnings, []);
 
-      const workspace = join(t.work, 'team.code-workspace');
-      writeFileSync(workspace, JSON.stringify({ folders: [{ path: 'app' }] }));
-      const second = await t.page.add(workspace);
-      assert.equal(second.status, 200, second.text);
-      assert.equal(second.json.project.kind, 'workspace');
-      assert.equal(second.json.project.name, 'team.code-workspace');
-      assert.deepEqual(second.json.project.folders, [app]);
+      const second = join(t.work, 'other');
+      assert.equal((await t.page.add(second)).json.project.name, 'other');
 
       const again = await t.page.add(given);
       assert.equal(again.status, 200);
       const listed = (await t.page.list()).json;
-      assert.deepEqual(listed.projects.map(project => project.path), [given, workspace], 'in the order they were added, each once');
-      assert.deepEqual(JSON.parse(readFileSync(join(t.data, 'projects.json'), 'utf8')), { projects: [{ path: given }, { path: workspace }] });
+      assert.deepEqual(listed.projects.map(project => project.path), [given, second], 'in the order they were added, each once');
+      assert.deepEqual(JSON.parse(readFileSync(join(t.data, 'projects.json'), 'utf8')), { projects: [{ path: given }, { path: second }] });
       if (process.platform !== 'win32') assert.equal(statSync(join(t.data, 'projects.json')).mode & 0o777, 0o600, 'a private file');
 
       const gone = await t.page.remove(given);
       assert.equal(gone.status, 200, gone.text);
-      assert.deepEqual((await t.page.list()).json.projects.map(project => project.path), [workspace]);
+      assert.deepEqual((await t.page.list()).json.projects.map(project => project.path), [second]);
       assert.equal((await t.page.remove(given)).status, 404, 'removed already');
       assert.equal(existsSync(app), true, 'the folder itself is untouched');
     } finally { await t.stop(); }
   });
 
-  test('a relative path, a missing path, another kind of file, a path that is not text, and a project over the limit are refused', { timeout: 90_000 }, async () => {
+  test('a relative path, a missing path, a file, a path that is not text, and a project over the limit are refused', { timeout: 90_000 }, async () => {
     const t = await start();
     try {
       const file = join(t.work, 'notes.txt');
       writeFileSync(file, 'x');
-      const asFolder = join(t.work, 'not-a-workspace.code-workspace');
-      mkdirSync(asFolder); // a folder with that name is a folder project
-      for (const path of ['relative', '.', '..', join('a', 'b'), join(t.work, 'missing'), join(t.work, 'missing.code-workspace'), file, 5, null, '', `${t.work}${sep}${'x'.repeat(4000)}`]) {
+      for (const path of ['relative', '.', '..', join('a', 'b'), join(t.work, 'missing'), file, 5, null, '', `${t.work}${sep}${'x'.repeat(4000)}`]) {
         const refused = await t.page.add(path);
         assert.equal(refused.status, 400, `${String(path).slice(0, 60)}: ${refused.text}`);
       }
       assert.equal((await t.page.add(`${t.work}${sep}${'x'.repeat(5000)}`)).status, 413, 'the body limit of 4096 bytes');
-      assert.equal((await t.page.add(asFolder)).json.project.kind, 'folder');
-      assert.equal((await t.page.remove(asFolder)).status, 200);
       assert.equal((await t.page.remove('relative')).status, 400);
       assert.equal((await t.page.remove(join(t.work, 'never-added'))).status, 404);
       assert.deepEqual((await t.page.list()).json.projects, [], 'nothing was kept');
@@ -174,7 +164,6 @@ describe('the projects API', () => {
       const [project] = (await t.page.list()).json.projects;
       assert.equal(project.missing, true);
       assert.equal(project.trusted, false);
-      assert.deepEqual(project.folders, []);
       assert.equal((await t.page.trust(app, true)).status, 400);
       const untrusted = await t.page.trust(app, false);
       assert.equal(untrusted.status, 200, 'a missing project can be untrusted, so its entry does not stay behind');
@@ -243,37 +232,6 @@ describe('trust', () => {
     } finally { await t.stop(); }
   });
 
-  test('a .code-workspace project trusts its folders (path relative to the file, absolute path, file: uri) and untrusts them', { timeout: 60_000 }, async () => {
-    const t = await start();
-    try {
-      const one = join(t.work, 'packages', 'one'), two = join(t.work, 'two'), three = join(t.work, 'three');
-      for (const path of [one, two, three]) mkdirSync(path, { recursive: true });
-      const workspace = join(t.work, 'packages', 'team.code-workspace');
-      writeFileSync(workspace, `// with a comment, as VS Code allows\n{ "folders": [ { "path": "one" }, { "path": ${JSON.stringify(two)} }, { "uri": ${JSON.stringify(pathToFileURL(three).href)} }, { "uri": "vscode-remote://ssh/x" }, 7, ], }`);
-      await t.page.add(workspace);
-      assert.equal((await t.page.list()).json.projects[0].trusted, false);
-
-      const trusted = await t.page.trust(workspace, true, [one, two, three]);
-      assert.equal(trusted.status, 200, trusted.text);
-      assert.deepEqual(trusted.json.project.folders, [one, two, three],'the folders, and nothing for an entry that is not a local path');
-      assert.equal(trusted.json.project.trusted, true);
-      assert.deepEqual(trustedFolders(t.data), [one, two, three]);
-      for (const path of [one, two, three]) assert.equal(isTrusted(t.data, path), true, path);
-      assert.equal(isTrusted(t.data, workspace), false, 'the workspace file itself is not a folder');
-
-      const untrusted = await t.page.trust(workspace, false);
-      assert.equal(untrusted.json.project.trusted, false);
-      assert.deepEqual(trustedFolders(t.data), []);
-
-      // A workspace without folders has nothing to trust.
-      const empty = join(t.work, 'empty.code-workspace');
-      writeFileSync(empty, '{ "folders": [] }');
-      await t.page.add(empty);
-      assert.equal((await t.page.trust(empty, true, [])).status, 400);
-      assert.equal((await t.page.trust(empty, false)).status, 200);
-    } finally { await t.stop(); }
-  });
-
   test('a folder trusted through its parent stays trusted when the project is untrusted; the answer says so', { timeout: 60_000 }, async () => {
     const t = await start();
     try {
@@ -313,24 +271,20 @@ describe('trust', () => {
 });
 
 describe('trust.json and the changes of a project', () => {
-  test('remove drops the trust entries the project made itself: a missing folder, and a partly trusted workspace; a parent trusted elsewhere stays', { timeout: 60_000 }, async () => {
+  test('remove drops the trust entry of the project, also of a missing folder; a parent trusted elsewhere stays', { timeout: 60_000 }, async () => {
     const t = await start();
     try {
-      const gone = join(t.work, 'gone'), one = join(t.work, 'one'), two = join(t.work, 'two'), keep = join(t.work, 'keep');
-      for (const path of [gone, one, two, keep]) mkdirSync(path);
-      const workspace = join(t.work, 'team.code-workspace');
-      writeFileSync(workspace, JSON.stringify({ folders: [{ path: 'one' }, { path: 'two' }] }));
+      const gone = join(t.work, 'gone'), one = join(t.work, 'one'), keep = join(t.work, 'keep');
+      for (const path of [gone, one, keep]) mkdirSync(path);
       await t.page.add(gone);
-      await t.page.add(workspace);
-      // Only one of the workspace's folders is trusted: the view says trusted: false.
+      await t.page.add(one);
       writeFileSync(join(t.data, 'trust.json'), JSON.stringify({ folders: [keep, gone, one], note: 'mine' }));
-      assert.equal((await t.page.list()).json.projects.find(project => project.path === workspace).trusted, false);
 
       rmSync(gone, { recursive: true });
       assert.equal((await t.page.remove(gone)).status, 200);
       assert.deepEqual(trustedFolders(t.data), [keep, one], 'the missing folder is gone from trust.json');
-      assert.equal((await t.page.remove(workspace)).status, 200);
-      assert.deepEqual(trustedFolders(t.data), [keep], 'the workspace folder it listed is gone; a folder of someone else stays');
+      assert.equal((await t.page.remove(one)).status, 200);
+      assert.deepEqual(trustedFolders(t.data), [keep], 'a folder that is no project stays');
       assert.equal(JSON.parse(readFileSync(join(t.data, 'trust.json'), 'utf8')).note, 'mine');
 
       // A parent trusted for another project still covers the removed child.
@@ -360,30 +314,6 @@ describe('trust.json and the changes of a project', () => {
       await t.page.add(app);
       await t.page.list();
       assert.equal(readFileSync(join(t.data, 'trust.json'), 'utf8'), text);
-    } finally { await t.stop(); }
-  });
-
-  test('trusting a workspace needs the folders the page showed; they must match what the file lists now', { timeout: 60_000 }, async () => {
-    const t = await start();
-    try {
-      const one = join(t.work, 'one'), two = join(t.work, 'two');
-      mkdirSync(one);
-      mkdirSync(two);
-      const workspace = join(t.work, 'team.code-workspace');
-      writeFileSync(workspace, JSON.stringify({ folders: [{ path: 'one' }] }));
-      await t.page.add(workspace);
-
-      assert.equal((await t.page.trust(workspace, true)).status, 400, 'no folders sent');
-      // The file changes after the page showed its confirm.
-      writeFileSync(workspace, JSON.stringify({ folders: [{ path: 'one' }, { path: 'two' }] }));
-      const changed = await t.page.trust(workspace, true, [one]);
-      assert.equal(changed.status, 409);
-      assert.match(changed.text, /The workspace's folders changed; look again\./);
-      assert.equal(existsSync(join(t.data, 'trust.json')), false, 'nothing was trusted');
-
-      const equal = await t.page.trust(workspace, true, [two, one]);
-      assert.equal(equal.status, 200, equal.text);
-      assert.deepEqual(trustedFolders(t.data), [one, two]);
     } finally { await t.stop(); }
   });
 });

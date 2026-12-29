@@ -1,20 +1,18 @@
 /**
- * Loads the terminal library for the pty host (docs/specs/2026-12-12-standalone-web-design.md, part 3.11): `@lydell/node-pty`, which
- * ships prebuilt binaries for win32, darwin and linux on x64 and arm64, then `node-pty` (what the extension's tests use; not a
- * dependency of the package, so the fallback helps only a source checkout). Both are `external` to the package bundle
- * (scripts/pack-web.cjs), so the `require` calls below run in the installed package.
+ * Loads the terminal library for the pty host: `@lydell/node-pty`, which ships prebuilt binaries for win32, darwin and linux on x64
+ * and arm64, then `node-pty`, which is not a dependency of the package: a person on another system can install it beside the app.
+ * Both stay outside the bundles (scripts/pack-npm.cjs), so the `require` calls below run in the installed package.
  */
+import { issuesUrl, variables } from '../names';
 
-type NodePty = typeof import('node-pty');
+type NodePty = typeof import('@lydell/node-pty');
 
 /** In the order they are tried. */
 export const ptyLibraries = ['@lydell/node-pty', 'node-pty'] as const;
 
 export type PtyLibrary = typeof ptyLibraries[number];
 
-const issuesUrl = 'https://github.com/xdev-asia/vscode-ai-sdlc/issues';
-
-const hiddenMark = Symbol.for('xdev.windowsHideFork');
+const hiddenMark = Symbol.for('xdev-agents.windowsHideFork');
 
 /**
  * On Windows node-pty kills a pty by forking its console list agent with `child_process.fork` and no `windowsHide`. The pty host
@@ -38,15 +36,13 @@ export function hideForkWindows(childProcess: { fork: (...args: any[]) => any },
 }
 
 /**
- * Literal names, so a bundler sees both and leaves them external. `XDEV_TEST_PTY_MODULES=none` is for tests only: it makes every
- * library fail to load, so a test can start the pty host as on a platform without one.
+ * Literal names, so a bundler sees both and leaves them external. The variable is for tests only: with `none` every library fails to load,
+ * so a test can start the pty host as on a platform without one.
  */
 function requireLibrary(name: string): unknown {
-  if (process.env.XDEV_TEST_PTY_MODULES === 'none') throw new Error(`not loaded: XDEV_TEST_PTY_MODULES=none (tests only)`);
-  /* eslint-disable @typescript-eslint/no-require-imports */
+  if (process.env[variables.testPtyModules] === 'none') throw new Error(`not loaded: ${variables.testPtyModules}=none (tests only)`);
   hideForkWindows(require('node:child_process'), process.platform);
   return name === '@lydell/node-pty' ? require('@lydell/node-pty') : require('node-pty');
-  /* eslint-enable @typescript-eslint/no-require-imports */
 }
 
 function firstLine(error: unknown): string {

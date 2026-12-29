@@ -1,20 +1,47 @@
 /**
- * The pure part of the pty host (docs/specs/2026-12-12-standalone-web-design.md, parts 3.5 and 3.10): the control channel's
- * handshake and its mutual HMAC, terminal stream tickets, paste rules, the environment of a terminal, the byte log the
- * frames and the mirror share, and the memory rules. No `vscode`, no node-pty, no sockets.
+ * The pure part of the pty host: the control channel's handshake and its mutual HMAC, terminal stream tickets, paste rules, the
+ * environment of a terminal, the byte log the frames and the mirror share, and the memory rules. No node-pty, no sockets.
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { protocols } from '../names';
+
+/** A `null` value removes the variable from what the terminal inherits. */
+export type TerminalEnv = Readonly<Record<string, string | null | undefined>>;
+
+/**
+ * Why a terminal ended: a person closed it (`user`), its program ended (`process`), the app closed it (`host`), or the pty host
+ * stopped (`shutdown`).
+ */
+export type TerminalExitReason = 'user' | 'process' | 'host' | 'shutdown';
+
+export interface TerminalExit {
+  code?: number;
+  reason: TerminalExitReason;
+}
+
+/** An open terminal, as the daemon knows it. */
+export interface TerminalHandle {
+  readonly id: string;
+  readonly name: string;
+  /** The environment it was opened with. */
+  readonly env?: TerminalEnv;
+}
+
+export interface TerminalClosed {
+  handle: TerminalHandle;
+  exit: TerminalExit;
+}
 
 /** Sent in the first message of each side; a mismatch ends the control connection. */
 export const ptyProtocolVersion = 1;
 export const controlPath = '/control';
-export const controlSubprotocol = 'xdev.control.v1';
+export const controlSubprotocol = protocols.control;
 export const terminalPathPrefix = '/term/';
-/** The subprotocol a terminal stream must offer, with `xdev.ticket.<ticket>` beside it (a browser cannot add headers to a WebSocket). */
-export const streamSubprotocol = 'xdev.v1';
-export const ticketSubprotocolPrefix = 'xdev.ticket.';
+/** The subprotocol a terminal stream must offer, with its ticket in another one beside it (a browser cannot add headers to a WebSocket). */
+export const streamSubprotocol = protocols.page;
+export const ticketSubprotocolPrefix = protocols.ticket;
 
-/** Files in the data folder (part 3.7). */
+/** Files in the data folder. */
 export const daemonKeyFile = 'daemon.key';
 export const ptyHostFile = 'ptyhost.json';
 
@@ -29,7 +56,7 @@ export const mirrorPauseBytes = 8 * 1024 * 1024;
 export const mirrorResumeBytes = 2 * 1024 * 1024;
 export const maxPasteBytes = 1024 * 1024;
 export const ticketLifetimeMs = 30_000;
-/** Estimated bytes per cell of xterm.js's buffer (part 3.5, unproven). */
+/** Estimated bytes per cell of xterm.js's buffer (an estimate, not measured). */
 export const cellBytes = 12;
 export const residentLimitBytes = 1024 * 1024 * 1024;
 export const residentCheckMs = 10_000;
@@ -40,7 +67,7 @@ export const activityIntervalMs = 1_000;
 export const defaultPtySettings = { scrollbackLines: 5_000, terminalMemoryMb: 256, maxTerminals: 32 };
 export type PtySettings = typeof defaultPtySettings;
 
-/** `xdevAi.web.*` values as the pty host takes them; a value out of range reads as the default. */
+/** The settings of the pty host; a value out of range reads as the default. */
 export function ptySettings(value: Partial<Record<keyof PtySettings, unknown>> | undefined): PtySettings {
   const whole = (raw: unknown, min: number, max: number, fallback: number) =>
     typeof raw === 'number' && Number.isInteger(raw) && raw >= min && raw <= max ? raw : fallback;
@@ -52,8 +79,8 @@ export function ptySettings(value: Partial<Record<keyof PtySettings, unknown>> |
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// The handshake: the daemon (client) and the pty host (server) prove that each holds daemon.key, as `xdev-ai open` and the
-// daemon do on /local/hello (part 3.10). Each proof names its role, so one side's proof cannot be sent back as the other's.
+// The handshake: the daemon (client) and the pty host (server) prove that each holds daemon.key, as the command and the
+// daemon do on /local/hello. Each proof names its role, so one side's proof cannot be sent back as the other's.
 
 export type ProofRole = 'ptyhost' | 'daemon';
 
@@ -149,7 +176,7 @@ export function ticketFromProtocols(protocols: Iterable<string>): string | undef
   return tickets.length === 1 ? tickets[0].slice(ticketSubprotocolPrefix.length) : undefined;
 }
 
-/** What a terminal stream may come from: `Host` must be the pty host's own address, `Origin` the shell's (part 3.10). */
+/** What a terminal stream may come from: `Host` must be the pty host's own address, `Origin` the page's. */
 export function streamRequestCheck(headers: { host?: string; origin?: string }, hostPort: number, daemonPort: number | undefined):
   { ok: true } | { ok: false; status: 421 | 403 } {
   if (headers.host !== `127.0.0.1:${hostPort}`) return { ok: false, status: 421 };
@@ -158,7 +185,7 @@ export function streamRequestCheck(headers: { host?: string; origin?: string }, 
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Paste (part 3.5): the page removes the end-of-paste mark from pasted text, and refuses a paste over 1 MB.
+// Paste: the page removes the end-of-paste mark from pasted text, and refuses a paste over 1 MB.
 
 export const endOfPaste = '\x1b[201~';
 
@@ -172,7 +199,7 @@ export function pasteText(text: string): { ok: true; text: string } | { ok: fals
 // The environment of a terminal: a copy of the pty host's, without the variables the options set to null, with the others
 // set. Windows names are matched without regard to case, as Windows reads them.
 
-export function terminalEnvironment(base: NodeJS.ProcessEnv, overrides: Readonly<Record<string, string | null | undefined>> | undefined, platform: string):
+export function terminalEnvironment(base: NodeJS.ProcessEnv, overrides: TerminalEnv | undefined, platform: string):
   Record<string, string> {
   const result: Record<string, string> = {};
   for (const [name, value] of Object.entries(base)) if (typeof value === 'string') result[name] = value;
@@ -263,7 +290,7 @@ export class ByteLog {
   }
 }
 
-/** Cuts bytes into frames of at most `frameBytes`, without regard to character boundaries (part 3.5). */
+/** Cuts bytes into frames of at most `frameBytes`, without regard to character boundaries. */
 export function cutFrames(bytes: Buffer, size = frameBytes): Buffer[] {
   const frames: Buffer[] = [];
   for (let offset = 0; offset < bytes.length; offset += size) frames.push(bytes.subarray(offset, offset + size));
@@ -271,7 +298,7 @@ export function cutFrames(bytes: Buffer, size = frameBytes): Buffer[] {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Memory (part 3.5).
+// Memory.
 
 export interface TerminalMemory {
   id: string;
