@@ -88,6 +88,8 @@ export class AgentTasks implements TasksApi {
   private tasks: AgentTask[] = [];
   /** The agents whose running turn began with a message of a task, and that task. Kept in the file: a turn outlives the daemon. */
   private readonly turns = new Map<string, string>();
+  /** The last event that ended a turn of an agent. */
+  private readonly ends = new Map<string, AgentEvent>();
   /** The rest of the file: other keys, and entries that are no tasks. Written back as they were. */
   private others: Record<string, unknown> = {};
   private strange: unknown[] = [];
@@ -221,6 +223,7 @@ export class AgentTasks implements TasksApi {
   agentRemoved(agent: string): void {
     this.hear(() => {
       this.turns.delete(agent);
+      this.ends.delete(agent);
       const open = this.tasks.filter(task => task.agent === agent && task.column !== 'done');
       for (const task of open) for (const message of task.messages) if (message.state === 'waiting') this.options.sender.drop(agent, message.id);
       if (!open.length) return;
@@ -239,9 +242,13 @@ export class AgentTasks implements TasksApi {
    * leave the agent idle ends nothing: a subagent works on in the background, and the agent goes on when that one reports.
    */
   event(agent: string, event: AgentEvent, observed: Observed): void {
-    if (!this.started || !['Stop', 'StopFailure', 'Interrupt'].includes(event.event) || observed.state !== 'idle') return;
+    if (!this.started || observed.state !== 'idle') return;
+    if (['Stop', 'StopFailure', 'Interrupt'].includes(event.event)) this.ends.set(agent, event);
+    // An agent that is idle after a prompt: its hook was slower than the whole turn, whose end was told before.
+    else if (event.event !== 'UserPromptSubmit') return;
+    const end = this.ends.get(agent);
     this.hear(() => {
-      this.ended(agent, event.event === 'Interrupt' ? undefined : event.last, event.event === 'StopFailure');
+      this.ended(agent, end?.event === 'Interrupt' ? undefined : end?.last, end?.event === 'StopFailure');
       this.next(agent, observed.state);
     });
   }
@@ -274,11 +281,12 @@ export class AgentTasks implements TasksApi {
       }
       // What was reported before this message was typed says nothing about the turn that begins with it.
       const begins = (state === 'sent' || state === 'delivered') && (before === 'waiting' || before === 'withheld');
-      this.keep([this.changed(task, {
-        messages: task.messages.map(message => message.id === id ? { ...message, state } : message),
-        ...(begins ? { report: undefined } : {}),
-        ...(state === 'delivered' && task.column !== 'done' ? { column: 'doing' } : {})
-      })], { heard: true });
+      const next = this.changed(task, {
+        messages: task.messages.map(message => message.id === id ? { ...message, state } : message), ...(begins ? { report: undefined } : {})
+      });
+      // The agent may ask already: the hook of the question is not behind the one of the prompt.
+      const column = state === 'delivered' && task.column !== 'done' ? standing(next, this.options.agents.status(agent).state) : task.column;
+      this.keep([{ ...next, column }], { heard: true });
     });
   }
 

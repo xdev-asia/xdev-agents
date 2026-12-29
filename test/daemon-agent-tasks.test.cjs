@@ -136,6 +136,44 @@ describe('a turn that did not end as it should', () => {
   });
 });
 
+// The hook of a prompt runs in the background and the one of a permission does not, so their lines can come the other way round.
+describe('an event that comes late', () => {
+  test('a message that is known to have arrived only after the question leaves the card in Needs you', t => {
+    const w = new World(t), task = w.add('one', 'a');
+    const { id } = w.type('a');
+    w.now('a', 'needs', 'PermissionRequest');
+    w.tasks.message('a', id, 'delivered');
+    w.now('a', 'needs', 'UserPromptSubmit');
+    assert.equal(w.column(task), 'needs');
+    w.now('a', 'working', 'PostToolUse');
+    assert.equal(w.column(task), 'doing');
+    w.stop('a', 'End.');
+    assert.equal(w.column(task), 'check');
+  });
+
+  test('a message that is known to have arrived only after the turn ended does not leave the card in Doing for ever', t => {
+    const w = new World(t), task = w.add('one', 'a'), next = w.add('two', 'a');
+    const { id } = w.type('a');
+    w.now('a', 'idle', 'Stop', { last: 'Quick.' });
+    w.tasks.message('a', id, 'delivered');
+    w.now('a', 'idle', 'UserPromptSubmit');
+    assert.deepEqual([w.column(task), w.get(task).report?.text], ['check', 'Quick.']);
+    assert.equal(w.column(next), 'doing');
+  });
+
+  test('also then an error is an error, and an interrupted turn has no last message', t => {
+    for (const [event, last, column] of [['StopFailure', 'Please run /login', 'needs'], ['Interrupt', undefined, 'check']]) {
+      const w = new World(t), task = w.add('one', 'a');
+      w.agents.get('a').last = 'Of an earlier turn.';
+      const { id } = w.type('a');
+      w.now('a', 'idle', event, last ? { last } : {});
+      w.tasks.message('a', id, 'delivered');
+      w.now('a', 'idle', 'UserPromptSubmit');
+      assert.deepEqual([w.column(task), w.get(task).report?.text], [column, last], event);
+    }
+  });
+});
+
 describe('the next task', () => {
   bothOrders('a task goes to an idle agent, and the next one after its turn ended, which is To check and not Done', w => {
     const first = w.add('First', 'a'), second = w.add('Second', 'a');
