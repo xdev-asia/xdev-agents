@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join } from 'node:path';
 import { appName, commandName } from '../names';
 import { AccountsError, type DaemonAccounts } from './accounts';
+import { AgentsError, type AgentsApi, type MessageSender, type TasksApi } from './agent-types';
 import { Challenges, FailureLimit, isToken, OneTimeCodes, proof, redact, sameProof, type Sessions } from './auth';
 import { ProjectsError, type DaemonProjects } from './projects';
 import { SettingsError, type DaemonSettings } from './settings';
@@ -41,6 +42,10 @@ export interface DaemonContext {
   projects?: DaemonProjects;
   /** The daemon's settings (settings.ts); without it the settings routes answer 503. */
   settings?: DaemonSettings;
+  /** The agents and their tasks; without them their routes answer 503. */
+  agents?: AgentsApi;
+  tasks?: TasksApi;
+  sender?: Pick<MessageSender, 'sendNow'>;
   /** Called by `/local/stop`. */
   stop(): void;
   now?: () => number;
@@ -169,6 +174,27 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       throw error;
     }
   }
+
+  /** Runs an action of the agents or of their tasks, turning its refusals (and those of the parts it uses) into HTTP errors. */
+  async function part<T, R>(what: string, api: T | undefined, action: (api: T) => Promise<R> | R): Promise<R> {
+    if (!api) throw new HttpError(503, `This daemon runs without ${what}.`);
+    try {
+      return await action(api);
+    } catch (error) {
+      if ([AgentsError, AccountsError, ProjectsError, TerminalsError].some(refusal => error instanceof refusal)) throw new HttpError((error as AgentsError).status, (error as Error).message);
+      throw error;
+    }
+  }
+
+  const agentsRoute = (name: 'add' | 'start' | 'stop' | 'change' | 'remove'): Route => ({
+    method: 'POST', path: `/api/agents/${name}`, access: 'session',
+    async handle(q, r) { const body = await readJson(q, 16 * 1024); json(r, 200, await part<AgentsApi, unknown>('agents', context.agents, a => a[name](body))); },
+  });
+  // A text of 8,000 characters can take six bytes for each in JSON.
+  const tasksRoute = (name: 'add' | 'assign' | 'reply' | 'close'): Route => ({
+    method: 'POST', path: `/api/tasks/${name}`, access: 'session',
+    async handle(q, r) { const body = await readJson(q, 64 * 1024); json(r, 200, await part('agents', context.tasks, t => t[name](body, { kind: 'person' }))); },
+  });
 
   /** Runs a settings action, turning its refusals into HTTP errors. */
   function settings<T>(action: (settings: DaemonSettings) => T): T {
@@ -327,6 +353,22 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       method: 'POST', path: '/api/projects/trust', access: 'session',
       async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await projects(p => p.trust(body))); },
     },
+    // Agents and their tasks. A session id, a token or an environment is in none of the answers.
+    { method: 'GET', path: '/api/agents', access: 'session', handle: async (_q, r) => json(r, 200, await part('agents', context.agents, a => a.list())) },
+    ...(['add', 'start', 'stop', 'change', 'remove'] as const).map(agentsRoute),
+    {
+      method: 'POST', path: '/api/agents/send-now', access: 'session',
+      async handle(q, r) {
+        const { agent: id } = await readJson(q, 4096);
+        json(r, 200, await part('agents', context.agents, async agents => {
+          if (typeof id !== 'string' || !agents.find(id)) throw new AgentsError(404, 'No such agent.');
+          context.sender?.sendNow(id);
+          return { agent: (await agents.list()).agents.find(agent => agent.id === id) };
+        }));
+      },
+    },
+    { method: 'GET', path: '/api/tasks', access: 'session', handle: async (_q, r) => json(r, 200, await part('agents', context.tasks, t => t.list())) },
+    ...(['add', 'assign', 'reply', 'close'] as const).map(tasksRoute),
     { method: 'GET', path: '/api/settings', access: 'session', handle: (_q, r) => json(r, 200, { settings: settings(s => s.list()) }) },
     {
       method: 'POST', path: '/api/settings/set', access: 'session',

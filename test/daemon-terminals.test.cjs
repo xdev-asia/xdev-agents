@@ -1,7 +1,6 @@
 // The daemon wired to the pty host: the
 // terminals API of src/daemon/terminals.ts opens terminals in the detached pty host, hands out single-use tickets for its port,
 // forwards the pty host's events to the page over /ws, and keeps the terminal records.
-// Checks: 1 (the terminals routes need the secret), 4 (through the daemon), 8 (daemon restart, the record part).
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
