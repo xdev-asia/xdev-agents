@@ -13,7 +13,7 @@ import { basename, join } from 'node:path';
 import { variables } from '../names';
 import { writePrivateFile } from './private-file';
 import { ensurePtyHost, PtyTerminals, type PtyControlEvent, type PtyControlRequests, type PtyHostClient } from './pty-client';
-import type { OpenRequest, TerminalInfo, TerminalInput, Typing } from './pty-host';
+import type { Judged, OpenRequest, TerminalInfo, TerminalInput, Typing } from './pty-host';
 import type { TerminalClosed, TerminalEnv } from './pty-protocol';
 
 export const terminalRecordsFile = join('state', 'terminals.json');
@@ -121,7 +121,7 @@ export class DaemonTerminals {
   /** Sends a message on the page's `events` channel; the daemon sets it. */
   onEvent: ((event: TerminalsEvent) => void) | undefined;
   /**
-   * A person typed in a terminal, told at once and then at most once a second, with what is known of the last key. After a connection to
+   * A person typed in a terminal, told at once and then at most once a second, with every key since the last time. After a connection to
    * the pty host is made it comes for each terminal in which a person or a daemon typed, with the last message of the daemon.
    */
   onTyped: ((terminal: string, input: TerminalInput) => void) | undefined;
@@ -157,6 +157,11 @@ export class DaemonTerminals {
     if (!this.client?.connected) throw new TerminalsError(503, 'The pty host is not connected.');
     const { written } = await this.client.request('write', { terminal, data, typing }).catch((error: unknown) => { throw refusal(error); });
     return written !== false;
+  }
+
+  /** What the keys of a person mean, for a daemon that starts later. Without a connection it is lost, and that one then holds more than it must. */
+  judged(terminal: string, judged: Judged): void {
+    if (this.reportsTyping) this.client?.request('judged', { terminal, ...judged }).catch(() => undefined);
   }
 
   /** The environment an open terminal was started with. */
@@ -340,7 +345,7 @@ export class DaemonTerminals {
     if (event.event === 'opened') this.onEvent?.({ type: 'terminal.opened', terminal: publicInfo(event.terminal) });
     else if (event.event === 'exited') this.onEvent?.({ type: 'terminal.exited', terminal: event.terminal, code: event.code });
     else if (event.event === 'activity') this.onEvent?.({ type: 'terminal.activity', terminal: event.terminal });
-    else if (event.event === 'typed') this.onTyped?.(event.terminal, { at: event.at, open: event.open });
+    else if (event.event === 'typed') this.onTyped?.(event.terminal, { at: event.at, open: event.open, ...(event.keys ? { keys: event.keys } : {}) });
     // `closed` comes from PtyTerminals.onDidClose, which also reports the terminals of a pty host that ended without a word.
   }
 

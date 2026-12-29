@@ -103,6 +103,21 @@ test('focus, mouse, and colour reports of a browser do not count as typing; keys
   assert.equal(p.typedByPerson(Buffer.from('\x1b[I'.repeat(300_000))), true, 'no report is that long');
 });
 
+test('the keys in input of a tab: how many, which are an Enter, an arrow or a paste, and nothing of what they are', () => {
+  const key = { open: true }, enter = { open: false }, arrow = { open: true, arrow: true }, paste = { open: true, pasted: true };
+  const cases = [
+    ['1', [key]], ['\r', [enter]], ['\n', [key]], ['\x1b', [key]], ['\x1b\r', [key]], ['\x7f', [key]], ['\x1b[B', [arrow]], ['\x1bOA', [arrow]],
+    ['\x1b[1;5D', [key]], ['\x1b[3~', [key]], ['\x1b[Z', [key]], ['\x1bb', [key]], ['ắ', [key]], ['😀', [key]],
+    ['1x', [key, key]], ['yes\r', [key, key, key, enter]], ['\x1b[B\x1b[B\r', [arrow, arrow, enter]], ['\rx', [enter, key]],
+    ['\x1b[200~two\rlines\r\x1b[201~', [paste]], ['\x1b[200~t\x1b[201~\r', [paste, enter]], ['\x1b[200~cut off\r', [paste]], ['\x1b[200~\x1b[I\x1b[201~', [paste]],
+    // A report of the browser that came with a key is none.
+    ['\x1b[I1', [key]], ['\x1b[<0;10;5M\r\x1b[O', [enter]], ['\x1b[I', undefined], ['', undefined],
+    ['x'.repeat(p.maxToldKeys), Array(p.maxToldKeys).fill(key)], ['x'.repeat(p.maxToldKeys + 1), undefined]
+  ];
+  for (const [text, keys] of cases) assert.deepEqual(p.keysOf(Buffer.from(text)), keys, JSON.stringify(text));
+  assert.deepEqual(p.keysOf(Buffer.from(`\x1b[200~${'x'.repeat(1_000_000)}\x1b[201~`)), [paste], 'a long paste');
+});
+
 test('a null value removes the variable (any case on Windows), a string sets it, TERM is xterm-256color', () => {
   const base = { Path: 'C:\\bin', FOO: '1', KEEP: 'k', TERM: 'dumb' };
   assert.deepEqual(p.terminalEnvironment(base, { PATH: null, foo: 'two' }, 'win32'), { KEEP: 'k', foo: 'two', TERM: 'xterm-256color' });

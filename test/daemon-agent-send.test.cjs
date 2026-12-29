@@ -6,6 +6,7 @@ const { test, describe } = require('node:test');
 
 const { ownPrompt } = require('../dist/daemon/agent-prompt.js');
 const { AgentSender, deliveryMs, settleMs, typedText } = require('../dist/daemon/agent-send.js');
+const { keysOf } = require('../dist/daemon/pty-protocol.js');
 
 /** As a hash that ignores what the CLI changes of a pasted text. */
 const hash = text => createHash('sha256').update(text.replace(/\t/g, '    ').trim()).digest('hex');
@@ -35,12 +36,15 @@ class Clock {
 /** The CLI on the screen. What it does is reported to `lines`, the file of its events, `hookMs` later. */
 class Program {
   constructor(clock, hookMs) {
-    Object.assign(this, { clock, hookMs, screen: 'idle', field: '', queue: [], prompts: [], byDaemon: [], lines: [], approved: [], emptyEnters: 0, swallow: 0, openedAt: 0, lost: false, muted: false, unclear: false, touched: false });
+    Object.assign(this, { clock, hookMs, screen: 'idle', field: '', queue: [], prompts: [], byDaemon: [], lines: [], approved: [], emptyEnters: 0, swallow: 0, openedAt: 0, toolMs: 0, lost: false, muted: false, unclear: false, touched: false });
     /** What the daemon wrote, by the state of the screen when it came. */
     this.keys = { idle: [], working: [], dialog: [], stopped: [] };
   }
-  /** Muted: the hooks cannot write any more. */
-  report(event, more = {}) { if (!this.muted) this.lines.push({ at: this.clock.time + this.hookMs, event, ...more }); }
+  /** Muted: the hooks cannot write any more. The end of a tool is told before anything that comes after it. */
+  report(event, more = {}) {
+    if (this.tool) { this.tool(); this.tool = undefined; this.report('PostToolUse'); }
+    if (!this.muted) this.lines.push({ at: this.clock.time + this.hookMs, event, ...more });
+  }
   submit(text, by = 'person') {
     this.prompts.push(text);
     if (by === 'daemon' && !this.unclear) this.byDaemon.push(text);
@@ -53,20 +57,22 @@ class Program {
     const paste = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(data);
     // Measured: a paste in a dialog answers nothing and stays in the field.
     if (paste) this.field += paste[1];
-    else for (const key of data) this.key(key, by);
+    else for (const key of data.match(/\x1b\[[A-D]|[^]/g)) this.key(key, by);
   }
   key(key, by) {
     if (this.screen === 'dialog') {
       if (key === '\r' || key === '1') {
         this.approved.push({ by, after: this.clock.time - this.openedAt, muted: this.dialogMuted });
         this.screen = 'working';
-        this.report('PostToolUse');
+        if (this.toolMs) this.tool = this.clock.after(this.toolMs, () => { this.tool = undefined; this.report('PostToolUse'); });
+        else this.report('PostToolUse');
       } else if (key === '\x1b') this.interrupt();
       else this.lost = true;
     } else if (key === '\r') {
       // An Enter that takes a suggestion or makes a new line. One of a person behind a prompt that was typed ahead is left out: when that
-      // prompt comes, nobody can tell which of the two Enters it was sent with, and the sender takes the field for empty.
-      if (this.swallow > 0 && !(by === 'person' && this.queue.length)) this.swallow--;
+      // prompt comes, nobody can tell which of the two Enters it was sent with, and the sender takes the field for empty. So is one while the
+      // events say that a dialog is open: the rule is that keys which end with an Enter hold nothing then.
+      if (this.swallow > 0 && !(by === 'person' && (this.queue.length || this.asked))) this.swallow--;
       else if (this.field.trim()) {
         const text = this.field;
         this.field = '';
@@ -75,14 +81,20 @@ class Program {
       }
     } else if (key === '\x1b') { if (this.screen === 'working') this.interrupt(); }
     else if (key === '\x15') this.field = '';
+    else if (key.length > 1) { /* An arrow moves the cursor. */ }
     else this.field += key;
   }
   interrupt() {
+    // Nobody reports that they stand in the field again.
+    if (this.muted && this.queue.length) this.unclear = this.lost = true;
     this.field += this.queue.splice(0).map(item => item.text).join('\n');
     this.screen = 'idle';
     this.report('Interrupt');
   }
-  dialog() { this.screen = 'dialog'; this.openedAt = this.clock.time; this.dialogMuted = this.muted; this.report('PermissionRequest'); }
+  dialog(detail) {
+    this.report('PermissionRequest', { detail });
+    Object.assign(this, { screen: 'dialog', openedAt: this.clock.time, dialogMuted: this.muted });
+  }
   /** A prompt the CLI makes itself, for the report of a background agent. */
   ownPrompt() {
     this.screen = 'working';
@@ -103,7 +115,7 @@ const states = { UserPromptSubmit: 'working', PermissionRequest: 'needs', Stop: 
 const next = (state, event) => (event === 'PostToolUse' ? (state === 'needs' ? 'working' : state) : states[event] ?? state);
 
 /** The program, the reader of its events, the terminal host, the tasks and the sender, as the daemon wires them. */
-function stage({ hookMs = 0, pollMs = 5, writeMs = 0, arriveMs = 0, reports = true, stateFirst = false, idle = true } = {}) {
+function stage({ hookMs = 0, pollMs = 5, writeMs = 0, arriveMs = 0, reports = true, counts = true, stateFirst = false, idle = true } = {}) {
   const clock = new Clock();
   const program = new Program(clock, hookMs);
   const observed = { state: 'unknown', since: 0 };
@@ -136,10 +148,12 @@ function stage({ hookMs = 0, pollMs = 5, writeMs = 0, arriveMs = 0, reports = tr
       const line = program.lines[read++];
       const state = next(observed.state, line.event);
       const changed = state !== observed.state;
-      if (changed) Object.assign(observed, { state, since: line.at });
+      if (changed) Object.assign(observed, { state, since: line.at, detail: line.detail });
       if (line.event === 'UserPromptSubmit' && !ownPrompt(line.prompt)) observed.promptAt = line.at;
       if (!tell) continue;
-      const told = [() => s.sender.event('a', line), () => { if (changed) s.sender.state('a', state); }];
+      const after = { ...observed };
+      // The state is told as it is by then, as the wiring does.
+      const told = [() => s.sender.event('a', line, after), () => { if (changed) s.sender.state('a', stateFirst ? state : observed.state); }];
       for (const each of stateFirst ? told.reverse() : told) each();
     }
   };
@@ -153,27 +167,39 @@ function stage({ hookMs = 0, pollMs = 5, writeMs = 0, arriveMs = 0, reports = tr
 
   // The terminal host: it tells of keys at once, then at most once a second, and of an untold one before a write of the daemon. It does not
   // write for a daemon that does not know of a key, and it keeps the last message.
-  let input, untold = false, toldAt = -Infinity;
+  let input, untold = false, keys = [], toldAt = -Infinity, answering = false;
   // What the daemon wrote reaches the program later, and still ahead of a key that was written after it.
   const onWay = [], arrive = () => { while (onWay.length) program.input(onWay.shift(), 'daemon'); };
-  const tell = () => {
+  const taken = () => {
+    const { at, open } = input, all = keys;
     untold = false;
+    keys = [];
+    return { at, open, ...(counts ? { keys: all } : {}) };
+  };
+  const tell = () => {
     toldAt = clock.time;
-    const { at, open } = input;
-    if (s.reports && !s.down) hear(() => s.sender.typed('a', { at, open }));
+    const report = taken();
+    if (s.reports && !s.down) hear(() => s.sender.typed('a', report));
+  };
+  const judged = (agent, { at, typed, left }) => {
+    if (untold || input?.at > at) return;
+    if (typed) input = { ...input, at, open: true };
+    else input = input?.message && { at: 0, open: false, message: { ...input.message, ...(left ? {} : { over: true }) } };
   };
   s.key = data => {
     input = { ...input, at: clock.time, open: !data.endsWith('\r') };
+    keys.push(...keysOf(Buffer.from(data)).map(key => ({ at: clock.time, ...key })));
     if (!untold) {
       untold = true;
       if (clock.time - toldAt >= 1_000) tell();
       else clock.after(toldAt + 1_000 - clock.time, () => { if (untold && clock.time - toldAt >= 1_000) tell(); });
     }
     arrive();
-    const answer = program.screen === 'dialog';
+    const answer = answering = program.screen === 'dialog';
     // A key counts as the answer to a dialog when the events say that one is open. Where the hooks were silent on it, only the person knows
     // what became of the field: they have to look at it before they press Send now.
-    if (answer !== (s.said() === 'needs')) program.unclear = program.lost = true;
+    const asked = program.asked = s.said() === 'needs';
+    if (program.dialogMuted ? answer || asked : answer && !asked) program.unclear = program.lost = true;
     program.input(data, 'person');
     if (!answer) program.touched = !!program.field;
   };
@@ -181,10 +207,9 @@ function stage({ hookMs = 0, pollMs = 5, writeMs = 0, arriveMs = 0, reports = tr
     assert.equal(agent, 'a');
     s.tries++;
     if (s.refuse) return Promise.reject(new Error(s.refuse));
-    const before = untold && input;
-    untold = false;
+    const before = untold && taken();
     toldAt = -Infinity;
-    const written = !(s.reports && input && input.at > after);
+    const written = !(s.reports && input && (input.at > after || (before && input.at === after)));
     if (written) {
       if (s.said() !== 'idle') s.violations.push(`${JSON.stringify(data)} was written while the events said ${s.said()}`);
       const last = s.writes.findLast(item => item.data === '\r');
@@ -200,8 +225,7 @@ function stage({ hookMs = 0, pollMs = 5, writeMs = 0, arriveMs = 0, reports = tr
       if (arriveMs) clock.after(arriveMs, arrive); else arrive();
     } else s.keptBack.push(data);
     return Promise.resolve().then(() => {
-      const { at, open } = before || {};
-      if (before && s.reports) hear(() => s.sender.typed('a', { at, open }));
+      if (before && s.reports) hear(() => s.sender.typed('a', before));
       return new Promise(resolve => {
         const answer = () => hear(() => resolve(written));
         if (s.writeMs === Infinity) return;
@@ -212,7 +236,7 @@ function stage({ hookMs = 0, pollMs = 5, writeMs = 0, arriveMs = 0, reports = tr
 
   s.start = () => {
     s.sender = new AgentSender({
-      write, events: { refresh, observed: () => ({ ...observed }) }, hash, reportsTyping: () => s.reports, log: line => s.logs.push(line),
+      write, judged, events: { refresh, observed: () => ({ ...observed }) }, hash, reportsTyping: () => s.reports, log: line => s.logs.push(line),
       now: () => clock.time, after: timer
     });
     s.sender.onMessage = (agent, id, state) => { s.messages.push(`${id} ${state}`); s.tasks.delete(id); };
@@ -231,7 +255,8 @@ function stage({ hookMs = 0, pollMs = 5, writeMs = 0, arriveMs = 0, reports = tr
     s.start();
     for (const key of Object.keys(observed)) delete observed[key];
     Object.assign(observed, { state: 'unknown', since: 0 });
-    untold = false;
+    // An Enter that answered a dialog looks like one for the field when the daemon ended before it had heard of it.
+    if (input?.at && !input.open && answering) program.unclear = program.lost = true;
     // Whether the key after the message answered a dialog or edited the field is known to nobody any more, so the person has to look.
     if (input?.message && input.at) program.lost = true;
     if (input && s.reports) s.sender.typed('a', { ...input });
@@ -240,12 +265,15 @@ function stage({ hookMs = 0, pollMs = 5, writeMs = 0, arriveMs = 0, reports = tr
     take(false);
     for (const [id, text] of [...s.tasks]) s.sender.send('a', { id, text });
   };
+  /** The same daemon connects to the terminal host again. */
+  s.again = () => s.sender.typed('a', { ...input });
   /** The agent is started again, in a new terminal. */
   s.terminal = async () => {
     program.muted = false;
     program.stop();
     input = undefined;
     untold = false;
+    keys = [];
     await clock.pass(1_200);
     program.start();
     // A key from before the hook reports the start counts as one from before the start.
@@ -590,6 +618,487 @@ describe('a person types', () => {
   });
 });
 
+describe('a person answers a dialog', () => {
+  /** A turn with a question that is answered with these keys; then the turn ends. */
+  const asked = async (keys, { gapMs = 100, before = '', toolMs = 0, ...options } = {}) => {
+    const s = await ready(options);
+    s.program.toolMs = toolMs;
+    s.program.submit('the task');
+    await s.pass(500);
+    for (const key of before) s.key(key);
+    s.program.dialog('Write a.txt');
+    await s.pass(2_000);
+    s.send('m1');
+    for (const key of keys) { s.key(key); await s.pass(gapMs); }
+    await s.pass(2_000);
+    if (s.program.screen === 'dialog') s.program.key('1', 'someone');
+    if (s.program.screen === 'working') s.program.endTurn();
+    await s.pass(20_000);
+    return s;
+  };
+  const goesOut = (s, label) => {
+    assert.equal(s.sender.hold('a'), undefined, label);
+    assert.equal(s.program.prompts.at(-1), 'text of m1', label);
+  };
+  const holds = (s, label, hold = 'typed') => {
+    assert.equal(s.sender.hold('a'), hold, label);
+    assert.deepEqual(s.writes, [], label);
+  };
+  const arrow = '\x1b[B';
+
+  test('one key, or keys that end with an Enter, hold nothing', async () => {
+    for (const keys of [['1'], ['\r'], ['\x1b'], [arrow, '\r'], [arrow, arrow, '\r'], ['y', 'e', 's', '\r'], ['yes\r']]) {
+      for (const options of [{}, { toolMs: 1_500 }, { hookMs: 60, pollMs: 1_000 }]) goesOut(await asked(keys, options), JSON.stringify([keys, options]));
+    }
+  });
+
+  test('several keys without an Enter at the end hold: the last one can stand in the field', async () => {
+    for (const keys of [['1', 'x'], ['\r', 'x'], ['1x'], ['n', 'o'], [arrow, arrow], ['1', 'x', '\r', 'y']]) {
+      for (const options of [{ gapMs: 10, hookMs: 60 }, { toolMs: 1_500 }, { toolMs: 1_500, pollMs: 1_000 }]) holds(await asked(keys, options), JSON.stringify([keys, options]));
+    }
+    // Known as a key outside of the dialog when the hook was faster.
+    holds(await asked(['1', 'x']), 'after the dialog');
+    holds(await asked(['\x1b', 'x'], { gapMs: 10, hookMs: 60 }), 'Escape');
+  });
+
+  test('the hold of a key after the answer ends with their prompt, and with Send now', async () => {
+    const sent = await ready();
+    sent.program.toolMs = 1_000;
+    sent.program.dialog();
+    await sent.pass(500);
+    sent.key('1');
+    await sent.pass(100);
+    sent.key('x');
+    await sent.pass(3_000);
+    assert.equal(sent.sender.hold('a'), 'typed');
+    sent.program.endTurn();
+    await sent.pass(100);
+    sent.key('\r');
+    await sent.pass(1_500);
+    assert.deepEqual(sent.program.prompts, ['x']);
+    assert.equal(sent.sender.hold('a'), undefined);
+
+    const now = await asked(['1', 'x'], { toolMs: 1_500 });
+    now.sender.sendNow('a');
+    await now.pass(500);
+    assert.deepEqual(now.program.prompts, ['the task', 'xtext of m1']);
+    assert.equal(now.sender.hold('a'), undefined);
+  });
+
+  test('a paste is no answer: its text stays in the field, whatever comes after it', async () => {
+    for (const keys of [[pasted('text')], [pasted('t')], [pasted('text'), '\r'], [pasted('text\r')]]) holds(await asked(keys), JSON.stringify(keys));
+  });
+
+  test('what was typed before the dialog holds as before', async () => {
+    for (const keys of [['1'], ['\r'], [arrow, '\r']]) holds(await asked(keys, { before: 'abc' }), JSON.stringify(keys));
+  });
+
+  test('a message that was withheld for the dialog holds as before', async () => {
+    for (const key of ['1', '\r', '\x1b']) {
+      const s = await ready();
+      s.send('m1');
+      await s.pass(50);
+      s.program.dialog();
+      await s.pass(500);
+      s.send('m2');
+      s.key(key);
+      await s.pass(500);
+      if (s.program.screen === 'working') s.program.endTurn();
+      await s.pass(20_000);
+      assert.equal(s.sender.hold('a'), 'left', JSON.stringify(key));
+      assert.deepEqual(s.data(), [pasted('text of m1')]);
+      s.sender.sendNow('a');
+      await s.pass(500);
+      s.program.endTurn();
+      await s.pass(500);
+      assert.deepEqual(s.program.prompts, ['text of m1', 'text of m2']);
+    }
+  });
+
+  test('a text left in the field, with Send now during the dialog: it goes out after an answer, and is held again after more keys', async () => {
+    const left = async keys => {
+      const s = await ready();
+      s.send('m1');
+      await s.pass(50);
+      s.program.dialog();
+      await s.pass(500);
+      s.sender.sendNow('a');
+      s.program.toolMs = 1_000;
+      for (const key of keys) { s.key(key); await s.pass(50); }
+      await s.pass(2_000);
+      assert.equal(s.sender.hold('a'), keys.length === 1 || keys[0] === arrow ? undefined : 'left', JSON.stringify(keys));
+      s.program.endTurn();
+      await s.pass(5_000);
+      assert.equal(s.program.emptyEnters, 0);
+      return s;
+    };
+    for (const keys of [['1'], ['\r'], [arrow, '\r'], [arrow, arrow, '\r']]) assert.deepEqual((await left(keys)).program.prompts, ['text of m1']);
+    // Sent by themselves, alone or with something behind it.
+    const alone = await left(['1', '\r']);
+    assert.deepEqual([alone.program.prompts, alone.messages, alone.sender.hold('a')], [['text of m1'], ['m1 withheld', 'm1 delivered'], undefined]);
+    const more = await left(['1', ...'mine', '\r']);
+    assert.deepEqual([more.program.prompts, more.data()], [['text of m1mine'], [pasted('text of m1')]]);
+
+    // The turn ends before the keys behind the answer are told: the terminal host refuses the Enter, and the text is not known to stand there.
+    const quick = await ready();
+    quick.send('m1');
+    await quick.pass(50);
+    quick.program.dialog();
+    await quick.pass(500);
+    quick.sender.sendNow('a');
+    quick.program.toolMs = 200;
+    for (const key of ['1', ...'mine', '\r']) { quick.key(key); await quick.pass(5); }
+    await quick.pass(300);
+    quick.program.endTurn();
+    await quick.pass(500);
+    assert.deepEqual(quick.keptBack, ['\r']);
+    assert.equal(quick.sender.hold('a'), 'left');
+    quick.program.endTurn();
+    await quick.pass(500);
+    quick.sender.sendNow('a');
+    await quick.pass(500);
+    assert.deepEqual([quick.program.emptyEnters, quick.data()], [0, [pasted('text of m1')]]);
+  });
+
+  test('a terminal host that does not tell every key: each key holds, in a dialog too', async () => {
+    for (const keys of [['1'], ['\r'], [arrow, '\r']]) holds(await asked(keys, { counts: false }), JSON.stringify(keys));
+  });
+
+  test('a key of the moment in which the question is reported is not known to be for it', async () => {
+    const s = await ready();
+    s.program.submit('the task');
+    s.program.dialog();
+    s.key('1');
+    await s.pass(500);
+    assert.equal(s.sender.hold('a'), 'typed');
+  });
+
+  test('two keys of one moment in two reports, the first of which looks like an answer alone', async () => {
+    const s = await ready();
+    s.program.toolMs = 3_000;
+    s.program.dialog();
+    await s.pass(500);
+    s.key('1');
+    s.key('x');
+    await s.pass(2_000);
+    s.program.endTurn();
+    await s.pass(500);
+    assert.equal(s.sender.hold('a'), 'typed');
+    await s.restart();
+    s.send('m1');
+    await s.pass(20_000);
+    assert.deepEqual([s.sender.hold('a'), s.writes], ['typed', []]);
+
+    // The dialog was over for the daemon between the two reports.
+    const late = await ready();
+    late.program.toolMs = 200;
+    late.program.dialog();
+    await late.pass(500);
+    late.busy(2_000);
+    late.key('1');
+    late.key('x');
+    await late.pass(3_000);
+    assert.equal(late.sender.hold('a'), 'typed');
+    await late.restart();
+    assert.equal(late.sender.hold('a'), 'typed');
+  });
+
+  test('the hold for a prompt that was put back is not lost by an older key that is told later', async () => {
+    const h = byHand();
+    const event = (at, name, state) => { h.said = { state, since: at }; h.sender.event('a', { at, event: name, prompt: 'x', hash: hash('x') }, h.said); h.sender.state('a', state); };
+    const { time } = h.clock;
+    event(time, 'UserPromptSubmit', 'working');
+    await h.clock.pass(100);
+    h.sender.typed('a', { at: time + 100, open: false, keys: [{ at: time + 100, open: false }] });
+    // Typed ahead twice. The report of the second Enter and of the Escape is what makes the daemon read of all that came since.
+    await h.clock.pass(900);
+    h.found = () => {
+      event(time + 300, 'Stop', 'idle');
+      event(time + 320, 'UserPromptSubmit', 'working');
+      event(time + 400, 'PermissionRequest', 'needs');
+      event(time + 600, 'Interrupt', 'idle');
+    };
+    h.sender.typed('a', { at: time + 590, open: true, keys: [{ at: time + 200, open: false }, { at: time + 590, open: true }] });
+    assert.equal(h.sender.hold('a'), 'typed');
+  });
+
+  test('a key that comes in one piece behind an Enter was not sent with it', async () => {
+    const s = await ready();
+    s.key('mine\rx');
+    await s.pass(500);
+    s.program.endTurn();
+    s.send('m1');
+    await s.pass(20_000);
+    assert.deepEqual([s.program.prompts, s.program.field, s.sender.hold('a')], [['mine'], 'x', 'typed']);
+    s.key('\r');
+    await s.pass(1_500);
+    s.program.endTurn();
+    await s.pass(500);
+    assert.deepEqual(s.program.prompts, ['mine', 'x', 'text of m1']);
+  });
+
+  test('one question after the other: an answer to each holds nothing when the events tell them apart, and holds when they do not', async () => {
+    const h = byHand();
+    const event = (name, state, detail) => { h.said = { state, since: h.clock.time, detail }; h.sender.event('a', { at: h.clock.time, event: name }, h.said); h.sender.state('a', state); };
+    const key = async open => { await h.clock.pass(100); h.sender.typed('a', { at: h.clock.time, open, keys: [{ at: h.clock.time, open }] }); await h.clock.pass(100); };
+    event('PermissionRequest', 'needs', 'Read a');
+    await key(true);
+    event('PostToolUse', 'needs', 'Read b');
+    await key(true);
+    event('PostToolUse', 'working');
+    assert.equal(h.sender.hold('a'), undefined);
+
+    event('PermissionRequest', 'needs', 'Read a');
+    await key(true);
+    // The second one is on the screen already, but the first tool still runs.
+    await key(true);
+    event('PostToolUse', 'needs', 'Read b');
+    event('PostToolUse', 'working');
+    assert.equal(h.sender.hold('a'), 'typed');
+
+    // Asked while the first tool still runs: the text between the two answers stands in the field, and the Enter was for the second one.
+    h.sender.sendNow('a');
+    event('PermissionRequest', 'needs', 'Read a');
+    await key(true);
+    event('PermissionRequest', 'needs', 'Read a');
+    await key(true);
+    event('PostToolUse', 'working');
+    assert.equal(h.sender.hold('a'), undefined, 'one key in each');
+    event('PermissionRequest', 'needs', 'Read a');
+    await key(true);
+    await key(true);
+    event('PermissionRequest', 'needs', 'Read a');
+    await key(false);
+    event('PostToolUse', 'working');
+    assert.equal(h.sender.hold('a'), 'typed');
+
+    // Another event during the question, as the notification some seconds later, does not begin a new count.
+    h.sender.sendNow('a');
+    event('PermissionRequest', 'needs', 'Read a');
+    await key(true);
+    event('Notification', 'needs', 'Read a');
+    await key(true);
+    event('PostToolUse', 'working');
+    assert.equal(h.sender.hold('a'), 'typed');
+  });
+
+  test('an interrupt puts what was typed ahead back into the field: that holds, also after Send now', async () => {
+    for (const sendNow of [false, true]) {
+      const s = await ready();
+      s.program.submit('the task');
+      await s.pass(500);
+      for (const key of 'mine\r') s.key(key);
+      await s.pass(1_500);
+      s.program.dialog();
+      await s.pass(500);
+      if (sendNow) s.sender.sendNow('a');
+      s.send('m1');
+      s.key('\x1b');
+      await s.pass(20_000);
+      assert.equal(s.program.field, 'mine');
+      assert.equal(s.sender.hold('a'), 'typed', `Send now: ${sendNow}`);
+      assert.deepEqual(s.writes, []);
+    }
+  });
+
+  test('an Enter from before the end of a turn whose begin was not told is one for a prompt typed ahead', async () => {
+    const h = byHand();
+    const key = async open => { h.sender.typed('a', { at: h.clock.time, open, keys: [{ at: h.clock.time, open }] }); await h.clock.pass(100); };
+    const event = async (name, state, since) => { h.said = { state, since }; h.sender.event('a', { at: h.clock.time, event: name, prompt: 'x', hash: hash('x') }, h.said); h.sender.state('a', state); await h.clock.pass(100); };
+    await event('SessionStart', 'idle', h.clock.time);
+    const { since } = h.said;
+    for (const open of [true, false, true, false]) await key(open);
+    await event('Stop', 'idle', since);
+    await event('UserPromptSubmit', 'working', h.clock.time);
+    await event('PermissionRequest', 'needs', h.clock.time);
+    await key(true);
+    await event('Interrupt', 'idle', h.clock.time);
+    assert.equal(h.sender.hold('a'), 'typed', 'the second prompt is in the field again');
+  });
+
+  test('a daemon that starts later holds for it too', async () => {
+    const s = await ready();
+    s.program.submit('the task');
+    await s.pass(500);
+    for (const key of 'mine\r') s.key(key);
+    await s.pass(1_500);
+    s.program.dialog();
+    await s.pass(500);
+    s.sender.sendNow('a');
+    s.send('m1');
+    await s.restart();
+    await s.pass(500);
+    s.key('\x1b');
+    await s.pass(20_000);
+    assert.deepEqual([s.program.field, s.sender.hold('a'), s.writes], ['mine', 'typed', []]);
+
+    // Of the Enter for that prompt the later one hears nothing, because an answer came after it.
+    const other = await ready();
+    other.program.submit('the task');
+    await other.pass(500);
+    for (const key of 'mine\r') other.key(key);
+    await other.pass(1_500);
+    other.program.dialog('one');
+    await other.pass(500);
+    other.key('\r');
+    await other.pass(1_500);
+    await other.restart();
+    other.sender.sendNow('a');
+    other.send('m1');
+    other.program.dialog('two');
+    await other.pass(500);
+    other.key('\x1b');
+    await other.pass(20_000);
+    assert.deepEqual([other.program.field, other.sender.hold('a'), other.writes], ['mine', 'typed', []]);
+  });
+
+  test('what was typed ahead went out before a message of the daemon, and is gone with the terminal: nothing is put back', async () => {
+    const s = await ready();
+    s.program.submit('the task');
+    await s.pass(500);
+    for (const key of 'mine\r') s.key(key);
+    await s.pass(1_500);
+    s.program.endTurn();
+    await s.pass(500);
+    s.program.endTurn();
+    s.send('m1');
+    await s.pass(1_000);
+    s.program.dialog();
+    s.send('m2');
+    await s.pass(500);
+    s.key('\x1b');
+    await s.pass(1_000);
+    assert.deepEqual(s.program.prompts, ['the task', 'mine', 'text of m1', 'text of m2']);
+
+    for (const key of 'mine\r') s.key(key);
+    await s.pass(1_500);
+    await s.terminal();
+    s.program.submit('another task');
+    s.program.dialog();
+    s.send('m3');
+    await s.pass(500);
+    s.key('\x1b');
+    await s.pass(1_000);
+    assert.equal(s.program.prompts.at(-1), 'text of m3');
+  });
+
+  test('a dialog ends with the terminal, also when only its end is known: a key after it is for something else', async () => {
+    const h = byHand();
+    const known = state => { h.said = { state, since: h.clock.time }; };
+    known('needs');
+    h.sender.event('a', { at: h.clock.time, event: 'PermissionRequest' }, h.said);
+    await h.clock.pass(1_000);
+    known('stopped');
+    h.sender.state('a', 'stopped');
+    await h.clock.pass(1_000);
+    h.sender.typed('a', { at: h.clock.time, open: true, keys: [{ at: h.clock.time, open: true }] });
+    assert.equal(h.sender.hold('a'), 'typed');
+  });
+
+  test('typed ahead after the answer, sent by the CLI or put back by the next question', async () => {
+    const s = await ready();
+    s.program.toolMs = 1_000;
+    s.program.submit('the task');
+    s.program.dialog('one');
+    await s.pass(500);
+    for (const key of ['1', ...'mine', '\r']) { s.key(key); await s.pass(50); }
+    await s.pass(2_000);
+    assert.equal(s.sender.hold('a'), undefined, 'the field is empty');
+    s.program.dialog('two');
+    await s.pass(500);
+    s.send('m1');
+    s.key('\x1b');
+    await s.pass(20_000);
+    assert.equal(s.program.field, 'mine');
+    assert.equal(s.sender.hold('a'), 'typed');
+    assert.deepEqual(s.writes, []);
+  });
+
+  test('a prompt of theirs that went out is not put back: Escape in a dialog of its turn holds nothing', async () => {
+    for (const gapMs of [0, 100, 400]) {
+      const s = await ready();
+      for (const key of 'mine\r') { s.key(key); await s.pass(gapMs); }
+      await s.pass(3_000);
+      s.program.dialog();
+      await s.pass(500);
+      s.send('m1');
+      s.key('\x1b');
+      await s.pass(2_000);
+      assert.deepEqual(s.program.prompts, ['mine', 'text of m1'], `${gapMs}`);
+    }
+  });
+
+  test('an answer that is told late, after the paste of the next message, still counts with the key behind it', async () => {
+    const h = byHand();
+    const told = (event, state) => { h.said = { state, since: h.clock.time }; h.sender.event('a', { at: h.clock.time, event }, h.said); h.sender.state('a', state); };
+    told('PermissionRequest', 'needs');
+    await h.clock.pass(100);
+    const at = h.clock.time;
+    await h.clock.pass(100);
+    told('PostToolUse', 'working');
+    told('Stop', 'idle');
+    h.sender.send('a', { id: 'm1', text: 'one' });
+    await h.clock.pass(50);
+    h.sender.typed('a', { at: at + 1, open: true, keys: [{ at, open: true }, { at: at + 1, open: true }] });
+    await h.clock.pass(20_000);
+    assert.deepEqual([h.writes, h.messages], [[pasted('one')], ['m1 withheld']]);
+  });
+
+  test('a daemon that starts later, or connects again, does not hold for the answer; for a key after it, it does', async () => {
+    const answered = await asked(['1']);
+    await answered.restart();
+    answered.program.endTurn();
+    answered.send('m2');
+    await answered.pass(1_000);
+    assert.equal(answered.program.prompts.at(-1), 'text of m2');
+
+    const open = await ready();
+    open.program.toolMs = 5_000;
+    open.program.dialog();
+    await open.pass(500);
+    open.key('1');
+    await open.pass(100);
+    open.again();
+    assert.equal(open.sender.hold('a'), undefined, 'the same daemon has judged it already');
+    await open.restart();
+    assert.equal(open.sender.hold('a'), 'typed', 'whether a second key came after it is not known to this one');
+
+    // The report of the key is what makes the daemon find the end of the turn.
+    const found = await ready({ pollMs: 1_000 });
+    found.program.submit('the task');
+    await found.pass(1_500);
+    found.program.endTurn();
+    found.key('x');
+    await found.pass(50);
+    await found.restart();
+    assert.equal(found.sender.hold('a'), 'typed');
+
+    // The Enter that answered the dialog did not send what was pasted before it, whatever prompt comes next.
+    const paste = await ready();
+    paste.program.submit('the task');
+    await paste.pass(500);
+    for (const key of 'mine\r') paste.key(key);
+    await paste.pass(1_500);
+    paste.program.dialog();
+    await paste.pass(500);
+    paste.key(pasted('pp'));
+    await paste.pass(100);
+    paste.key('\r');
+    await paste.pass(1_500);
+    await paste.restart();
+    paste.program.endTurn();
+    await paste.pass(500);
+    paste.program.endTurn();
+    await paste.pass(500);
+    assert.deepEqual([paste.program.prompts, paste.program.field, paste.sender.hold('a')], [['the task', 'mine'], 'pp', 'typed']);
+
+    const more = await asked(['1', 'x'], { toolMs: 1_500 });
+    await more.restart();
+    await more.pass(500);
+    holds(more);
+  });
+});
+
 describe('text left in the field', () => {
   test('Send now sends it first and alone, by its Enter; the next message is a prompt of its own', async () => {
     const s = await ready();
@@ -692,7 +1201,7 @@ describe('text left in the field', () => {
     assert.equal(s.sender.hold('a'), undefined);
   });
 
-  test('another prompt and an interrupt end the hold; after an interrupt the text is still sent first', async () => {
+  test('another prompt ends the hold; an interrupt does not, because the text still stands there, and is sent first', async () => {
     const other = await ready();
     await withheld(other, 'm1');
     for (const key of ' and more\r') other.key(key);
@@ -707,8 +1216,10 @@ describe('text left in the field', () => {
     await s.pass(500);
     s.key('\x1b');
     await s.pass(500);
-    assert.equal(s.sender.hold('a'), 'typed', 'not left any more, but the Escape was a key of a person');
     s.send('m2');
+    await s.pass(20_000);
+    assert.equal(s.sender.hold('a'), 'left');
+    assert.deepEqual(s.data(), [pasted('text of m1')]);
     s.sender.sendNow('a');
     await s.pass(500);
     s.program.endTurn();
@@ -1456,6 +1967,14 @@ test('over many orders of events: no key outside idle as far as the events said,
       type: async () => { if (program.screen !== 'dialog') await type(pick(['abc', 'x'])); },
       prompt: async () => { if (program.screen !== 'dialog') await type('mine'); if (program.screen !== 'dialog') { s.key('\r'); await s.pass(100); } },
       answer: async () => { if (program.screen === 'dialog') await answer(pick(['\r', '1', '\x1b'])); },
+      // More than an answer: they choose with an arrow, go on typing before anything tells that the dialog is closed, or paste.
+      answers: async () => {
+        if (program.screen !== 'dialog') return;
+        program.toolMs = pick([0, 0, 300, 4_000]);
+        await s.pass(300);
+        const keys = pick([['\x1b[B', '\r'], ['\x1b[B'], ['1', 'x'], ['1', ...'mine', '\r'], ['1', ...'mine', '\r', 'x'], [...'no', '\r'], ['q'], [pasted('pp')], [pasted('pp'), '\r'], ['\x1b', 'x']]);
+        for (const key of keys) { s.key(key); await s.pass(pick([0, 5, 40, 200])); }
+      },
       dialog: () => { if (program.screen !== 'stopped' && program.screen !== 'dialog') program.dialog(); },
       end: () => { if (program.screen === 'working') program.endTurn(); },
       own: () => { if (program.screen === 'idle') program.ownPrompt(); },
@@ -1483,7 +2002,7 @@ test('over many orders of events: no key outside idle as far as the events said,
       },
       sendNow
     };
-    const names = ['send', 'send', 'send', 'type', 'prompt', 'answer', 'answer', 'dialog', 'end', 'end', 'end', 'own', 'limit', 'swallow', 'drop', 'restart', 'mute', 'busy', 'race', 'race', 'daemon', 'sendNow', 'sendNow'];
+    const names = ['send', 'send', 'send', 'type', 'prompt', 'answer', 'answer', 'answers', 'answers', 'dialog', 'dialog', 'end', 'end', 'end', 'own', 'limit', 'swallow', 'drop', 'restart', 'mute', 'busy', 'race', 'race', 'daemon', 'sendNow', 'sendNow'];
     for (let step = 0; step < 40; step++) {
       await actions[pick(names)]();
       // Often within the time between a paste and its Enter.

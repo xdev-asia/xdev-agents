@@ -13,9 +13,10 @@ import { loadNodePty } from './node-pty';
 import { QuotaSlots, slotOf, terminalClosed, terminalOpened, type LiveTerminal } from '../quota-slots';
 import {
   activityIntervalMs, budgetCuts, ByteLog, challenge, checkTicket, controlPath, controlSubprotocol, cutFrames, fromBase64, frameIntervalMs,
-  halvedScrollback, hostFeatures, maxPasteBytes, mirrorPauseBytes, mirrorResumeBytes, mirrorSafeLength, NonceBook, proof, ptyProtocolVersion, ptySettings,
-  residentCheckMs, residentLimitBytes, sameBytes, sendHighWater, sendLowWater, streamRequestCheck, streamSubprotocol, terminalEnvironment,
-  terminalPathPrefix, ticketFromProtocols, ticketKey, typedByPerson, typedIntervalMs, type PtySettings, type TerminalExitReason, type TicketClaims
+  halvedScrollback, hostFeatures, keysOf, maxPasteBytes, maxToldKeys, mirrorPauseBytes, mirrorResumeBytes, mirrorSafeLength, NonceBook, proof,
+  ptyProtocolVersion, ptySettings, residentCheckMs, residentLimitBytes, sameBytes, sendHighWater, sendLowWater, streamRequestCheck, streamSubprotocol,
+  terminalEnvironment, terminalPathPrefix, ticketFromProtocols, ticketKey, typedByPerson, typedIntervalMs, type PtySettings, type TerminalExitReason, type TicketClaims,
+  type TypedKey
 } from './pty-protocol';
 
 /** The part of node-pty's `IPty` the host uses. Tests give a stand-in. */
@@ -174,15 +175,19 @@ export interface TerminalInfo {
   input?: TerminalInput;
 }
 
-/** The last key of a person that the daemon did not know of when it typed last. `open`: it was not an Enter, so something may stand in the field. */
-export interface TerminalKey {
+/** A key of a person, and when it was pressed. */
+export interface TerminalKey extends TypedKey {
   at: number;
-  open: boolean;
 }
 
-export interface TerminalInput extends TerminalKey {
-  /** 0 when there is no such key. */
+/** The last key of a person that may still count for the input field. */
+export interface TerminalInput {
+  /** 0 when there is none. */
   at: number;
+  open: boolean;
+  /** In a report: every key since the one before. Missing when there were too many, or from an older pty host. */
+  keys?: TerminalKey[];
+  /** In the list: the last message of the daemon. */
   message?: TypedMessage;
 }
 
@@ -193,6 +198,8 @@ export interface TypedMessage {
   /** When it was pasted, and when Enter was pressed after it. */
   at: number;
   enteredAt?: number;
+  /** Nothing of it stands in the input field any more. */
+  over?: true;
 }
 
 /** What input of the daemon goes with. */
@@ -201,6 +208,15 @@ export interface Typing {
   after: number;
   /** With the paste of a message. */
   message?: Pick<TypedMessage, 'id' | 'hashes'>;
+}
+
+/** What the daemon knows of the input field: of the keys up to `at`, and of its last message. */
+export interface Judged {
+  at: number;
+  /** Something they typed may stand there, and the last key did not send it. Otherwise nothing of it does. */
+  typed: boolean;
+  /** Text of the last message may stand there. */
+  left: boolean;
 }
 
 export interface ClosedInfo {
@@ -249,8 +265,9 @@ interface Hosted {
   shownAt: number;
   lastActivity: number;
   input?: TerminalInput;
-  /** A person typed and the daemon was not told yet. */
+  /** What a person typed that the daemon was not told of yet; without the keys when there were too many. */
   typedUntold: boolean;
+  untoldKeys: TerminalKey[] | undefined;
   typedToldAt: number;
 }
 
@@ -416,7 +433,7 @@ export class PtyHost extends EventEmitter {
       id, name: typeof request.name === 'string' ? request.name : '', env, pty, mirror: new Mirror(cols, rows, this.settings.scrollbackLines),
       log: new ByteLog(), received: 0, emitted: 0, mirrorWritten: 0, parsed: 0, lastData: 0, paused: false, pauses: 0, resumes: 0,
       closed: false, keepOnExit: request.keepOnExit === true, tabs: new Set(), cols, rows, shownAt: 0, lastActivity: 0,
-      typedUntold: false, typedToldAt: -Infinity
+      typedUntold: false, untoldKeys: [], typedToldAt: -Infinity
     };
     this.terminals.set(id, terminal);
     terminalOpened(this.slots, env);
@@ -435,11 +452,12 @@ export class PtyHost extends EventEmitter {
   write(id: string, data: string, typing?: Typing): boolean {
     const terminal = this.need(id);
     if (terminal.exited) throw new Error(`Terminal ${id} has ended.`);
-    if (terminal.typedUntold) this.tellTyped(terminal);
+    const { input, typedUntold: untold } = terminal, at = this.now();
+    if (untold) this.tellTyped(terminal);
     terminal.typedToldAt = -Infinity;
-    const { input } = terminal, at = this.now();
     if (typing) {
-      if (input && input.at > typing.after) return false;
+      // Of the same moment there can be a key that the daemon knows and one that it does not.
+      if (input && (input.at > typing.after || (untold && input.at === typing.after))) return false;
       const message = typing.message ? { ...typing.message, at } : input?.message && { ...input.message, enteredAt: at };
       // The daemon knew of the last key, so it is of no use to a later one.
       terminal.input = message && { at: 0, open: false, message };
@@ -546,18 +564,33 @@ export class PtyHost extends EventEmitter {
     }
   }
 
-  /** A key of a person: told at once, then at most once a second, the last one too. */
+  /**
+   * What the daemon has found out of the keys and of its last message. One that starts later knows only what is kept here. Which message it
+   * was is kept in every case, or that one could paste it again.
+   */
+  judged(id: string, { at, typed, left }: Judged): void {
+    const terminal = this.need(id), { input } = terminal;
+    if (terminal.typedUntold || (input && input.at > at)) return;
+    const message = input?.message && { ...input.message, ...(left ? {} : { over: true as const }) };
+    if (typed) terminal.input = { ...input, at, open: true };
+    else terminal.input = message && { at: 0, open: false, message };
+  }
+
+  /** Keys of a person: told at once, then at most once a second, the last ones too. */
   private typed(terminal: Hosted, bytes: Buffer): void {
-    const at = this.now();
-    terminal.input = { ...terminal.input, at, open: bytes[bytes.length - 1] !== 0x0d };
+    const at = this.now(), keys = keysOf(bytes), all = keys && terminal.untoldKeys && [...terminal.untoldKeys, ...keys.map(key => ({ at, ...key }))];
+    terminal.untoldKeys = all && all.length <= maxToldKeys ? all : undefined;
+    terminal.input = { ...terminal.input, at, open: keys ? keys[keys.length - 1].open : bytes[bytes.length - 1] !== 0x0d };
     terminal.typedUntold = true;
     if (at - terminal.typedToldAt >= typedIntervalMs) this.tellTyped(terminal);
   }
 
   private tellTyped(terminal: Hosted): void {
+    const { input, untoldKeys: keys } = terminal;
     terminal.typedUntold = false;
+    terminal.untoldKeys = [];
     terminal.typedToldAt = this.now();
-    if (terminal.input) this.event({ event: 'typed', terminal: terminal.id, at: terminal.input.at, open: terminal.input.open });
+    if (input) this.event({ event: 'typed', terminal: terminal.id, at: input.at, open: input.open, ...(keys ? { keys } : {}) });
   }
 
   private exited(terminal: Hosted, code: number): void {
@@ -889,6 +922,11 @@ export class PtyHost extends EventEmitter {
         const match: Record<string, string> = {};
         for (const [name, value] of Object.entries(env ?? {})) if (typeof value === 'string') match[name] = value;
         return { closed: this.closeWhere(match) };
+      }
+      case 'judged': {
+        if (typeof message.at !== 'number') throw new Error('at is required.');
+        this.judged(text('terminal'), { at: message.at, typed: message.typed !== false, left: message.left !== false });
+        return {};
       }
       case 'write': return { written: this.write(text('terminal'), text('data'), message.typing as Typing | undefined) };
       case 'resize': {

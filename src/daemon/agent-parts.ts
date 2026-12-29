@@ -48,6 +48,10 @@ export class AgentParts {
         const terminal = this.agents.find(agent)?.terminal;
         return terminal && terminals ? terminals.write(terminal, data, typing) : Promise.reject(new AgentsError(409, 'The agent does not run.'));
       },
+      judged: (agent, judged) => {
+        const terminal = this.agents.find(agent)?.terminal;
+        if (terminal) terminals?.judged(terminal, judged);
+      },
       events, hash: promptHash, reportsTyping: () => terminals?.reportsTyping ?? false, log, now
     });
     const tools = this.tools = new LoopbackTools({
@@ -66,7 +70,7 @@ export class AgentParts {
     const tasks = this.tasks = new AgentTasks({ dataFolder, agents, sender, knownProject: path => projects.known(path), log, now });
 
     events.onEvent = (agent, event, observed) => {
-      sender.event(agent, event);
+      sender.event(agent, event, observed);
       agents.seen(agent, event, observed);
       tasks.event(agent, event, observed);
     };

@@ -530,10 +530,81 @@ test('typed: input of a daemon that does not know of a key yet is refused, and t
     await input('c');
     assert.deepEqual(kept(), [210, true, { ...message, at: 10, enteredAt: 160 }]);
     pass(1_000);
+    await input('1');
+    await input('x');
+    assert.deepEqual(await write('\r', start + 1_210), { written: false }, 'the daemon knows only one of the two keys of this moment');
+    assert.deepEqual(await write('\r', start + 1_210), { written: true });
+    pass(1_000);
     let told;
     h.daemon.once('event', event => { told = event; });
     await input('d');
-    assert.deepEqual(told, { event: 'typed', terminal: id, at: start + 1_210, open: true }, 'the event says nothing of the message');
+    assert.deepEqual(told, { event: 'typed', terminal: id, at: start + 2_210, open: true, keys: [{ at: start + 2_210, open: true }] }, 'the event says nothing of the message');
+  } finally {
+    await h.close();
+  }
+});
+
+test('typed: every key since the last report is told with its time, unless there were too many', async () => {
+  const { h, start, input, pass } = await typing();
+  const told = [];
+  h.daemon.on('event', event => { if (event.event === 'typed') told.push([event.open, event.keys?.map(({ at, ...key }) => [at - start, key])]); });
+  try {
+    await input('1');
+    pass(300);
+    await input('\x1b[B');
+    pass(300);
+    await input('\x1b[200~text\r\x1b[201~\r');
+    pass(400);
+    await waitUntil(() => told.length === 2, 5_000, 'the end of the second');
+    assert.deepEqual(told, [[true, [[0, { open: true }]]], [false, [[300, { open: true, arrow: true }], [600, { open: true, pasted: true }], [600, { open: false }]]]]);
+    pass(100);
+    for (let i = 0; i < 3; i++) await input('x'.repeat(40));
+    await input('\r');
+    pass(900);
+    await waitUntil(() => told.length === 3, 5_000, 'the next second');
+    assert.deepEqual(told[2], [false, undefined]);
+    pass(1_000);
+    await input(`${'x'.repeat(200)}\r`);
+    assert.deepEqual(told[3], [false, undefined]);
+    pass(1_000);
+    await input('y');
+    assert.deepEqual(told[4], [true, [[4_000, { open: true }]]], 'the count begins again');
+  } finally {
+    await h.close();
+  }
+});
+
+test('typed: what the daemon says of the keys is kept for the next one, but not of keys it was not told of', async () => {
+  const { h, start, id, input, pass } = await typing();
+  const kept = () => h.host.list()[0].input;
+  const judged = (at, typed, left) => h.daemon.request('judged', { terminal: id, at: start + at, typed, left });
+  const message = { id: 'm1', hashes: ['h'] };
+  try {
+    await judged(0, false, false);
+    assert.equal(kept(), undefined);
+    await input('1');
+    await judged(-1, false, false);
+    assert.deepEqual(kept(), { at: start, open: true }, 'an older key was meant');
+    pass(100);
+    await input('\r');
+    await judged(100, false, false);
+    assert.deepEqual(kept(), { at: start + 100, open: false }, 'the daemon has not heard of this one');
+    await h.daemon.request('write', { terminal: id, data: 'x' });
+    await judged(100, true, true);
+    assert.deepEqual(kept(), { at: start + 100, open: true }, 'the Enter did not send what stands there');
+    await judged(100, false, false);
+    assert.equal(kept(), undefined);
+    await judged(100, true, false);
+    assert.deepEqual(kept(), { at: start + 100, open: true }, 'judged again, with another key of that moment');
+    await judged(100, false, false);
+    await h.daemon.request('write', { terminal: id, data: 'one', typing: { after: start + 100, message } });
+    pass(100);
+    await input('1');
+    await judged(200, false, true);
+    assert.deepEqual(kept(), { at: 0, open: false, message: { ...message, at: start + 100 } });
+    await judged(200, false, false);
+    assert.deepEqual(kept(), { at: 0, open: false, message: { ...message, at: start + 100, over: true } }, 'which one it was is known still');
+    await assert.rejects(h.daemon.request('judged', { terminal: id }), /at is required/);
   } finally {
     await h.close();
   }

@@ -65,11 +65,13 @@ export const halvingFloorLines = 100;
 export const activityIntervalMs = 1_000;
 /** The daemon hears at most this often that a person types in a terminal. */
 export const typedIntervalMs = 1_000;
+/** When there were more keys than this since the last report, only the last one is told. */
+export const maxToldKeys = 100;
 
 /**
  * What a pty host can do that an older one of the same protocol cannot; it says so in its hello. The protocol number stays, because
  * another one ends the open terminals at an update. `typed`: it tells the daemon that a person typed, refuses input of the daemon that
- * does not know of it yet, and keeps which message the daemon typed last.
+ * does not know of it yet, and keeps for the next daemon what may stand in the input field, as far as this one has `judged` it.
  */
 export const hostFeatures: readonly string[] = ['typed'];
 
@@ -227,6 +229,33 @@ const maxReportBytes = 1_024;
 /** Whether input of a tab holds anything but reports of xterm.js. Arrow keys count, also those xterm.js makes of the mouse wheel. */
 export function typedByPerson(bytes: Buffer): boolean {
   return bytes.length > maxReportBytes || !onlyReports.test(bytes.toString('latin1'));
+}
+
+/** What xterm.js sends for one key: a sequence (also with Alt in front of it), Alt and a character, or a character. A paste is one thing too. */
+const keyPattern = /(\x1b\[200~[^]*?(?:\x1b\[201~|$))|\x1b?(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1bO[^])|\x1b?[^]/gu;
+const oneReport = new RegExp(reports.map(report => report.source).join('|'), 'g');
+
+const arrowKey = /^\x1b[[O][A-D]$/;
+
+/** What is told of a key, which is never the key itself. */
+export interface TypedKey {
+  /** It is not an Enter, so something may stand in the input field. An Enter with Alt makes a new line there. */
+  open: boolean;
+  /** It is no key but a paste. */
+  pasted?: true;
+  /** It chooses in a dialog and does not close it. */
+  arrow?: true;
+}
+
+/** The keys in input of a tab. Undefined when there are none, or more than `maxToldKeys`. */
+export function keysOf(bytes: Buffer): TypedKey[] | undefined {
+  const text = bytes.toString('utf8'), keys: TypedKey[] = [];
+  // Within a paste anything can stand, so only input without one is freed of reports.
+  for (const [key, paste] of (text.includes('\x1b[200~') ? text : text.replace(oneReport, '')).matchAll(keyPattern)) {
+    if (keys.length === maxToldKeys) return undefined;
+    keys.push({ open: key !== '\r', ...(paste === undefined ? {} : { pasted: true }), ...(arrowKey.test(key) ? { arrow: true } : {}) });
+  }
+  return keys.length ? keys : undefined;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------

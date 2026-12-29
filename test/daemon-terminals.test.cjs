@@ -393,17 +393,17 @@ describe('input of the daemon, and what it hears of typing', () => {
     });
     const port = await host.listen(0);
     writeFileSync(join(data, protocol.ptyHostFile), JSON.stringify({ pid: process.pid, port, protocol: protocol.ptyProtocolVersion }));
-    const calls = [];
+    const calls = [], told = [];
     const daemon = () => {
       const terminals = new DaemonTerminals({ dataFolder: data, key, log: () => {} });
       terminals.onEvent = event => calls.push(event.type);
-      terminals.onTyped = (terminal, input) => calls.push(['typed', terminal, input.open, ...(input.message ? [input.message.id, input.at === 0] : [])]);
+      terminals.onTyped = (terminal, input) => { told.push(input); calls.push(['typed', terminal, input.open, ...(input.message ? [input.message.id, input.at === 0] : [])]); };
       terminals.onHost = () => calls.push(['host', terminals.reportsTyping]);
       return terminals;
     };
     const made = [];
     try {
-      await run({ host, writes, calls, start: async () => { const terminals = daemon(); made.push(terminals); await terminals.start(harness.daemonPort); return terminals; } });
+      await run({ host, writes, calls, told, start: async () => { const terminals = daemon(); made.push(terminals); await terminals.start(harness.daemonPort); return terminals; } });
     } finally {
       for (const terminals of made) await terminals.dispose();
       await host.stop();
@@ -431,7 +431,7 @@ describe('input of the daemon, and what it hears of typing', () => {
   });
 
   test('typing is told to the daemon and not to the page; a later daemon hears of what may stand unsent before it hears of the connection', async () => {
-    await hosted(async ({ writes, calls, start }) => {
+    await hosted(async ({ writes, calls, told, start }) => {
       const first = await start();
       assert.deepEqual(calls.splice(0), [['host', true]]);
       const { id } = await first.open({ shellPath: 'x' });
@@ -444,12 +444,18 @@ describe('input of the daemon, and what it hears of typing', () => {
       await waitUntil(() => calls.length, 5_000, 'typed');
       assert.deepEqual(calls.splice(0), [['typed', id, true]]);
       assert.equal('input' in (await first.list()).terminals[0], false, 'the page does not get it');
+      assert.deepEqual(told[0].keys.map(key => key.open), [true, true]);
       await first.dispose();
       const second = await start();
       assert.deepEqual(calls.splice(0), [['typed', id, true], ['host', true]], `not of ${other}, where nobody typed`);
       assert.equal(writes.join(''), '\x1b[Ihi');
+      second.judged(id, { at: told[0].at, typed: false, left: false });
+      await second.list();
       await second.dispose();
       assert.equal(second.reportsTyping, false, 'not without a connection');
+      second.judged(id, { at: told[0].at, typed: false, left: false });
+      await start();
+      assert.deepEqual(calls.splice(0).filter(([name]) => name === 'typed'), [], 'the daemon before it knew that nothing of it stands there');
     });
   });
 
