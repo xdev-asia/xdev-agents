@@ -1,0 +1,166 @@
+/**
+ * What an agent is doing, from the events media/agent-event.cjs writes: the table of part 2 of the spec. No files and no clock here.
+ *
+ * `idle` lets the daemon type into the terminal, where Enter means yes while a permission dialog is open. So where the events leave a
+ * doubt, the answer is a state that is not `idle`.
+ */
+import { limits, type AgentEvent, type AgentState, type Observed } from './agent-types';
+
+/** An event as the hook writes it, with two things only this file needs. */
+export interface HookEvent extends AgentEvent {
+  /** The subagent the hook ran in; undefined for the agent itself. */
+  agent?: string;
+  /** What still runs in the background at a `Stop`, each as `<type>:<id>`. */
+  background?: string[];
+}
+
+/** Longer than any line of the hook: 8,000 characters of a message, each at most six in JSON, and the short fields. */
+export const maxEventLine = 128 * 1024;
+
+const cut = (text: string, length: number) => text.length <= length ? text : text.slice(0, length).replace(/[\uD800-\uDBFF]$/, '');
+const oneLine = (text: string) => cut(text.slice(0, 2_000).replace(/\p{Cf}+/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim(), 200);
+
+/** A line of the file, which can hold anything, as an event; undefined when it is none. */
+export function parseAgentEvent(line: string): HookEvent | undefined {
+  if (line.length > maxEventLine) return undefined;
+  let value: unknown;
+  try { value = JSON.parse(line); } catch { return undefined; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { at, event, type, tool, detail, session, prompt, hash, last, agent, background } = value as Record<string, unknown>;
+  if (typeof at !== 'number' || !Number.isSafeInteger(at) || at < 0 || typeof event !== 'string' || !/^[A-Za-z]{1,64}$/.test(event)) return undefined;
+  const result: HookEvent = { at, event };
+  if (typeof type === 'string') result.type = cut(type, 200);
+  if (typeof tool === 'string') result.tool = cut(tool, 200);
+  if (typeof detail === 'string') result.detail = oneLine(detail);
+  // The CLI gets it as an argument (`--resume`), so nothing that begins like an option.
+  if (typeof session === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(session)) result.session = session;
+  if (typeof prompt === 'string') result.prompt = cut(prompt, limits.promptStart);
+  if (typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash)) result.hash = hash;
+  if (typeof last === 'string') result.last = cut(last, limits.lastMessage);
+  if (typeof agent === 'string' && agent) result.agent = cut(agent, 200);
+  if (Array.isArray(background)) result.background = background.filter((task): task is string => typeof task === 'string').slice(0, 50).map(task => cut(task, 200));
+  return result;
+}
+
+/** A question that is on the screen, or waits behind the one that is. */
+interface Dialog {
+  /** The subagent that asks. */
+  agent?: string;
+  /** Undefined when only a notification told of it. */
+  tool?: string;
+  detail?: string;
+}
+
+/** `Observed` with what the next event is read with. */
+export interface Tracked extends Observed {
+  /** What the agent does apart from the questions: `needs` is never in here. */
+  turn: AgentState;
+  dialogs: readonly Dialog[];
+  /** The error that ended the last turn. */
+  note?: string;
+}
+
+/** The dialogs a person has to answer, by the type of the notification. */
+const questions = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog'];
+/** Work in the background that ends by itself and then goes on in the agent. A shell may be a server that runs for days. */
+const ownWork = ['subagent', 'workflow'];
+const withoutQuestions = ['shell', 'monitor', 'MCP task'];
+/** A tool that ends this long after the turn did is one of a new turn: the hooks of one moment are not that far apart. */
+const newTurnMs = 1_000;
+const dialogLimit = 50;
+
+export function tracked(observed: Observed): Tracked {
+  const { turn, dialogs, note } = observed as Partial<Tracked>;
+  if (turn && dialogs) return { ...observed, turn, dialogs, note };
+  if (observed.state === 'needs') return { ...observed, turn: 'working', dialogs: [{ detail: observed.detail }] };
+  return { ...observed, turn: observed.state, dialogs: [], note: observed.detail };
+}
+
+/** `Observed` alone, for the others. */
+export function observedOf({ state, since, detail, session, last }: Observed): Observed {
+  return { state, since, ...(detail ? { detail } : {}), ...(session ? { session } : {}), ...(last === undefined ? {} : { last }) };
+}
+
+/** What the state is after this event. The events come in the order of their times; agent-events.ts sees to that. */
+export function nextObserved(observed: Observed, event: HookEvent): Tracked {
+  const before = tracked(observed);
+  const { type, agent } = event;
+  const own = agent === undefined;
+  const set = (change: Partial<Tracked>): Tracked => {
+    const next = { ...before, session: before.session ?? event.session, ...change };
+    const state = next.dialogs.length ? 'needs' : next.turn;
+    return { ...next, state, detail: next.dialogs.length ? next.dialogs[0].detail : next.note, since: state === before.state ? before.since : event.at };
+  };
+  const session = event.session ?? before.session;
+  /** An event of the session before, told late. */
+  const former = !!event.session && !!before.session && event.session !== before.session;
+  const ofSubagents = before.dialogs.filter(dialog => dialog.agent !== undefined);
+  const endOfSubagent = () => set({ dialogs: before.dialogs.filter(dialog => dialog.agent !== agent) });
+
+  switch (event.event) {
+    case 'SessionStart':
+      // Compacting the conversation starts a session too, also by itself in the middle of a turn.
+      return type === 'compact' ? set({ session }) : set({ turn: 'idle', dialogs: [], note: undefined, session });
+
+    case 'UserPromptSubmit':
+      // Also the report of a subagent, which can come while another one has a question on the screen.
+      return own ? set({ turn: 'working', dialogs: ofSubagents, note: undefined, session }) : before;
+
+    case 'PermissionRequest': {
+      const dialogs = [...before.dialogs, { agent, tool: event.tool ?? '', detail: event.detail }].slice(0, dialogLimit);
+      return own ? set({ turn: 'working', dialogs, note: undefined, session }) : set({ turn: before.turn === 'stopped' ? 'unknown' : before.turn, dialogs });
+    }
+
+    case 'Notification':
+      // It comes some seconds after the dialog, which is mostly known by then.
+      if (before.dialogs.length || before.turn === 'stopped' || !questions.includes(type ?? '')) return before;
+      return set({ dialogs: [{ detail: event.detail }] });
+
+    case 'PostToolUse':
+    case 'PostToolUseFailure': {
+      // Only the tool that was asked about: one that ran beside it, or ended just before, leaves the dialog where it is.
+      const answered = before.dialogs.findIndex(dialog => dialog.agent === agent && dialog.tool !== undefined
+        && (event.tool === undefined || event.tool === dialog.tool) && (event.detail === undefined || event.detail === dialog.detail));
+      const index = answered >= 0 ? answered : before.dialogs.findIndex(dialog => dialog.tool === undefined);
+      if (index >= 0) return set({ dialogs: before.dialogs.filter((_, at) => at !== index) });
+      // A turn can begin without a prompt: after a typed `!` command, and when a hook of the project sends the agent on after its Stop.
+      const ended = before.turn === 'idle' || before.turn === 'limit';
+      if (own && (before.turn === 'unknown' || (ended && event.at - before.since > newTurnMs))) return set({ turn: 'working', note: undefined, session });
+      return before;
+    }
+
+    case 'SubagentStop':
+      return own ? before : endOfSubagent();
+
+    case 'Stop': {
+      if (!own) return endOfSubagent();
+      if (former || before.turn === 'stopped') return before;
+      const types = event.background?.map(task => task.slice(0, task.indexOf(':')));
+      return set({
+        // With a subagent in the background the agent goes on by itself when that one reports, and until then a dialog can open any moment.
+        turn: types?.some(name => ownWork.includes(name)) ? 'working' : 'idle',
+        dialogs: !types || types.some(name => !withoutQuestions.includes(name)) ? ofSubagents : [],
+        note: undefined, last: event.last
+      });
+    }
+
+    case 'StopFailure':
+      if (!own) return endOfSubagent();
+      if (former || before.turn === 'stopped') return before;
+      return set({ turn: type === 'rate_limit' ? 'limit' : 'idle', dialogs: ofSubagents, note: event.last && oneLine(event.last), last: event.last });
+
+    case 'Interrupt': {
+      if (former || before.turn === 'stopped') return before;
+      // A no to a subagent's question answers the one that is on the screen.
+      const denied = type === 'permission_denied' && ofSubagents.length === before.dialogs.length;
+      return set({ turn: 'idle', dialogs: denied ? ofSubagents.slice(1) : ofSubagents, note: undefined });
+    }
+
+    case 'SessionEnd':
+      // After `/clear` and `/resume` the same program goes on with another session, whose SessionStart comes next or came already.
+      return former || type === 'clear' || type === 'resume' ? before : set({ turn: 'stopped', dialogs: [], note: undefined });
+
+    default:
+      return before;
+  }
+}
