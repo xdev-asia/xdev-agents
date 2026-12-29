@@ -106,6 +106,36 @@ const bothOrders = (name, work) => {
   for (const stateFirst of [false, true]) test(`${name} (${stateFirst ? 'the state' : 'the event'} is told first)`, t => { const w = new World(t); w.stateFirst = stateFirst; return work(w); });
 };
 
+describe('a turn that did not end as it should', () => {
+  test('after an error the card needs the person, and the tasks behind it wait instead of failing one after the other', t => {
+    const w = new World(t);
+    const first = w.add('one', 'a'), second = w.add('two', 'a');
+    w.begin('a');
+    w.now('a', 'idle', 'StopFailure', { type: 'authentication_failed', last: 'Please run /login' });
+    assert.equal(w.column(first), 'needs');
+    assert.deepEqual([w.get(first).report.kind, w.get(first).report.text], ['last', 'Please run /login']);
+    assert.equal(w.column(second), 'todo');
+    // The person repaired it in the terminal and the agent goes on.
+    w.now('a', 'working', 'UserPromptSubmit');
+    assert.equal(w.column(first), 'doing');
+    w.stop('a', 'done now');
+    assert.equal(w.column(first), 'check');
+    assert.equal(w.column(second), 'doing');
+  });
+
+  test('a Stop while a subagent goes on in the background ends nothing: the last message is that of the real end', t => {
+    const w = new World(t);
+    const task = w.add('one', 'a');
+    w.begin('a');
+    w.now('a', 'working', 'Stop', { last: 'I wait for the search.' });
+    assert.equal(w.column(task), 'doing');
+    w.now('a', 'working', 'UserPromptSubmit');
+    w.stop('a', 'All found.');
+    assert.equal(w.column(task), 'check');
+    assert.equal(w.get(task).report.text, 'All found.');
+  });
+});
+
 describe('the next task', () => {
   bothOrders('a task goes to an idle agent, and the next one after its turn ended, which is To check and not Done', w => {
     const first = w.add('First', 'a'), second = w.add('Second', 'a');

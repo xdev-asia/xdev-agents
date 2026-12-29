@@ -235,12 +235,13 @@ export class AgentTasks implements TasksApi {
 
   /**
    * An event of the hooks, which ends a turn at once: a turn can begin and end between two looks at the file, and then no change of the
-   * state is told. Told before `state`, so that an interrupted turn does not get the last message of an earlier one.
+   * state is told. Told before `state`, so that an interrupted turn does not get the last message of an earlier one. A `Stop` that does not
+   * leave the agent idle ends nothing: a subagent works on in the background, and the agent goes on when that one reports.
    */
   event(agent: string, event: AgentEvent, observed: Observed): void {
-    if (!this.started || (event.event !== 'Stop' && event.event !== 'Interrupt')) return;
+    if (!this.started || !['Stop', 'StopFailure', 'Interrupt'].includes(event.event) || observed.state !== 'idle') return;
     this.hear(() => {
-      this.ended(agent, event.event === 'Stop' ? event.last : undefined);
+      this.ended(agent, event.event === 'Interrupt' ? undefined : event.last, event.event === 'StopFailure');
       this.next(agent, observed.state);
     });
   }
@@ -283,8 +284,8 @@ export class AgentTasks implements TasksApi {
 
   // ---- Turns
 
-  /** The turn of an agent is over. A card is never Done by it. */
-  private ended(agent: string, last?: string): void {
+  /** The turn of an agent is over. A card is never Done by it. After an error it needs the person, or the tasks behind it would all fail too. */
+  private ended(agent: string, last?: string, failed = false): void {
     const turn = this.turns.get(agent);
     if (turn === undefined) return;
     this.turns.delete(agent);
@@ -293,7 +294,7 @@ export class AgentTasks implements TasksApi {
     const report = task.report && task.report.kind !== 'last' ? task.report
       : last?.trim() ? { kind: 'last' as const, text: last.slice(0, limits.lastMessage), at: this.now() } : undefined;
     // With a message that waits the next turn is its own, so it is not to be checked yet.
-    const column = has(task, 'waiting') || has(task, 'sent') ? 'doing' : report?.kind === 'blocked' ? 'needs' : 'check';
+    const column = has(task, 'waiting') || has(task, 'sent') ? 'doing' : failed || report?.kind === 'blocked' ? 'needs' : 'check';
     this.keep([this.changed(task, { report, column })], { heard: true });
   }
 
