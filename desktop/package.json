@@ -1,0 +1,24 @@
+{
+  "name": "xdev-agents-desktop",
+  "productName": "xDev Agents",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The page of xDev Agents in a window of its own, for Linux, Windows and macOS.",
+  "homepage": "https://github.com/xdev-asia/xdev-agents",
+  "license": "Apache-2.0",
+  "main": "build/app/main.js",
+  "desktopName": "xdev-agents-desktop.desktop",
+  "scripts": {
+    "app": "node scripts/prepare.cjs",
+    "start": "npm run app && electron .",
+    "types": "node ../node_modules/typescript/bin/tsc -p tsconfig.json",
+    "test": "npm run types && node --test \"test/*.test.cjs\"",
+    "test:app": "node test/smoke.cjs",
+    "build": "npm run app && electron-builder --config electron-builder.config.cjs --publish never",
+    "build:dir": "npm run app && electron-builder --config electron-builder.config.cjs --dir --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  }
+}
