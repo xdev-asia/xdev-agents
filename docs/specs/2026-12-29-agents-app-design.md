@@ -90,7 +90,7 @@ The daemon types the text as a paste and presses Enter. **Measured:** a text of 
 1. The daemon sends only when the agent is Idle, and looks at the state again between the paste and the Enter, at least 150 ms after the paste. When the state changed, it does not press Enter, and the card says that the text may stand in the input field.
 2. A message for a working agent waits, is shown as waiting, and goes out when the turn ends.
 3. It is never sent in the states Needs you, Limit reached, Stopped or unknown.
-4. It waits while a person types in that terminal: after a key of theirs, until the next `UserPromptSubmit`, or until they press **Send now** on the card. Otherwise their half-written text would be sent with it. Text of its own that the daemon left in the field counts the same way.
+4. It waits while a person types in that terminal: after a key of theirs, until the next `UserPromptSubmit`, or until they press **Send now** on the card. Otherwise their half-written text would be sent with it. Text of its own that the daemon left in the field counts the same way. The answer to a permission dialog is no such text (decided by the owner on 2026-12-29): when one key was pressed in the dialog, or Enter was the last one, nothing waits for it.
 5. The message counts as delivered when `UserPromptSubmit` comes with the same text. Without it after 10 s the card says "Not delivered" and nothing is sent again by itself.
 
 The answer to a permission is given by the person in the terminal, which the card opens. Buttons for it are not in part 1.

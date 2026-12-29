@@ -33,6 +33,8 @@ The desktop app shows the same page in a window of its own and starts the daemon
 
 Everything is in `~/.xdev-agents` (`--data <folder>` for another one). The page and the terminals listen on this computer only, on the ports 8840 and 8841, and the page asks for a one-time code.
 
+On a computer that several people use: the agents reach the tools of the app on a port of this computer, with a key of their own. While the daemon is stopped and agents go on, a program of another user could take that port, get the key of an agent that calls a tool, and later give tasks in its name. Stop the agents before you stop the daemon there.
+
 ## Work on it
 
 | Command | Does |
