@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { test } = require('node:test');
 const {
   QuotaSlots, captureDecision, captureEnvironment, holdSlot, quotaCaptureLimit, quotaSettingsFile, reserveCapture, slotOf, terminalClosed, terminalOpened
@@ -234,4 +236,10 @@ test('the settings file is the PowerShell form only on Windows without Git Bash'
   assert.equal(quotaSettingsFile('win32', undefined), 'claude-quota-settings-powershell.json');
   assert.equal(quotaSettingsFile('linux', undefined), 'claude-quota-settings.json');
   assert.equal(quotaSettingsFile('darwin', undefined), 'claude-quota-settings.json');
+});
+
+test('both settings files fall back to the Node.js of the daemon: a computer with only the desktop app has no other', () => {
+  for (const name of ['claude-quota-settings.json', 'claude-quota-settings-powershell.json']) {
+    assert.match(JSON.parse(readFileSync(join(__dirname, '..', 'media', name), 'utf8')).statusLine.command, /XDEV_AGENTS_NODE/, name);
+  }
 });
