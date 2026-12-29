@@ -199,9 +199,10 @@ describe('the event files', () => {
     assert.equal(files.refresh(agent).state, 'stopped');
     now += 1;
     assert.equal(files.refresh(agent).state, 'unknown');
+    assert.match(files.observed(agent).detail, /may ask for something in its terminal/);
     assert.deepEqual(states, [[agent, 'stopped'], [agent, 'unknown']]);
     append(line('SessionStart'));
-    assert.equal(files.refresh(agent).state, 'idle');
+    assert.deepEqual([files.refresh(agent).state, files.observed(agent).detail], ['idle', undefined]);
     now += 60_000;
     assert.equal(files.refresh(agent).state, 'idle');
   });

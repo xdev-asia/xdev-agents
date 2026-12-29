@@ -23,6 +23,7 @@ export interface AgentEventFilesOptions {
 
 /** Without an event for this long after the start of a terminal, its hooks are taken to be off. */
 export const quietStartMs = 15_000;
+const quietStart = 'Nothing was heard of it since its start. It may ask for something in its terminal, such as a sign-in.';
 /** A hook writes its line at most this long after the event (it ends itself after 5 s). An older time means that the clock was set back. */
 const lateMs = 10_000;
 /** A session that began this short before `started` is that of the terminal it is about. */
@@ -214,7 +215,7 @@ export class AgentEventFiles implements AgentEvents {
     if (watched.startedAt !== undefined && this.now() - watched.startedAt >= quietStartMs) {
       watched.startedAt = undefined;
       const { session, last } = this.current(watched);
-      watched.base = tracked({ state: 'unknown', since: this.now(), session, last });
+      watched.base = tracked({ state: 'unknown', since: this.now(), detail: quietStart, session, last });
       watched.history = [];
       this.changed(watched);
     }
