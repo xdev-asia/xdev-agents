@@ -1,0 +1,242 @@
+/**
+ * What the parts of the agents share: the shapes the API answers with and what each part offers to the others. Every part gets the others
+ * as these interfaces, so it can be tested with stand-ins; main.ts puts the real ones together. The page takes the types from here.
+ */
+import type { AccountUsage } from '../account-usage';
+
+/** A refusal with the HTTP status the API answers with; its message is shown to the person or to the agent that asked. */
+export class AgentsError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+export const limits = { agents: 100, tasksPerProject: 1_000, openLeaderTasks: 20, name: 80, title: 200, text: 8_000, lastMessage: 8_000, promptStart: 200 } as const;
+
+// ---- Agents
+
+export type AgentState = 'working' | 'needs' | 'idle' | 'limit' | 'stopped' | 'unknown';
+
+export interface AgentWorktree {
+  /** The top folder of the repository the worktree belongs to. */
+  repo: string;
+  path: string;
+  /** `xdev/agent/<name>`. */
+  branch: string;
+  /** The commit the branch began at. */
+  base: string;
+}
+
+/** An agent as `state/agents.json` keeps it: no tokens. */
+export interface Agent {
+  id: string;
+  name: string;
+  /** The id of the account, `claude:<uuid>`. */
+  account: string;
+  /** The path of the project, as projects.json has it. */
+  project: string;
+  /** Where it works: the folder in the worktree that matches the project's, or the project's own. */
+  folder: string;
+  worktree?: AgentWorktree;
+  leader: boolean;
+  bypass: boolean;
+  /** The CLI's session, which a start goes on with. */
+  sessionId?: string;
+  /** The terminal it runs in, while it does. */
+  terminal?: string;
+  createdAt: number;
+}
+
+export interface AgentStatus {
+  state: AgentState;
+  since: number;
+  /** One line on what it does or asks, such as `Allow "npm install"?`. Text of the agent: shown as text only. */
+  detail?: string;
+  /** The last output of its terminal: all that is known of a Codex or Gemini agent, whose state is `unknown` while it runs. */
+  outputAt?: number;
+  /** With `limit`: when the account's quota resets, where that is known. */
+  resetsAt?: number;
+}
+
+/** Why messages for an agent wait although it is idle: a person typed in its terminal, or text of the daemon may stand in its input field. */
+export type Hold = 'typed' | 'left';
+
+export interface PublicAgent extends Omit<Agent, 'sessionId'> {
+  status: AgentStatus;
+  provider: 'claude' | 'codex' | 'gemini';
+  /** Undefined when the account was removed; the agent can then not be started. */
+  accountName?: string;
+  quota?: AccountUsage;
+  hold?: Hold;
+  /** The tools moved to another port since this agent was started: it reaches them again after a stop and a start. */
+  toolsLost?: true;
+}
+
+export type AgentsEvent = { type: 'agent.changed'; agent: PublicAgent } | { type: 'agent.removed'; agent: string };
+
+/** agents.ts. The bodies are those of the API: anything can be in them. */
+export interface AgentsApi {
+  list(): Promise<{ agents: PublicAgent[] }>;
+  /** `{name, account, project, worktree?: boolean, leader?: boolean, bypass?: boolean}`; `worktree` is true unless it says false. It is not started. */
+  add(body: Record<string, unknown>): Promise<{ agent: PublicAgent }>;
+  /** `{agent}` */
+  start(body: Record<string, unknown>): Promise<{ agent: PublicAgent }>;
+  stop(body: Record<string, unknown>): Promise<{ agent: PublicAgent }>;
+  /** `{agent, name?, leader?}` */
+  change(body: Record<string, unknown>): Promise<{ agent: PublicAgent }>;
+  /** Closes the terminal. `kept`: the worktree that stays because of changes or commits of its own. */
+  remove(body: Record<string, unknown>): Promise<{ removed: true; kept?: { path: string; branch: string } }>;
+  find(id: string): Agent | undefined;
+  /** The agents of a project, or all. */
+  all(project?: string): Agent[];
+  status(id: string): AgentStatus;
+}
+
+// ---- What an agent is doing
+
+/** One line of `<data>/state/agent-events/<agent>.jsonl`, which media/agent-event.cjs writes from the input of a hook. */
+export interface AgentEvent {
+  at: number;
+  /** The name of the hook: `UserPromptSubmit`, `Stop` and so on. */
+  event: string;
+  /** The type of a `Notification`, the source of a `SessionStart`, the reason of a `SessionEnd`, the error of a `StopFailure`. */
+  type?: string;
+  tool?: string;
+  /** What a `PermissionRequest` is about, one line of at most 200 characters. */
+  detail?: string;
+  session?: string;
+  /** The first 200 characters of the prompt, and `promptHash` of the whole. */
+  prompt?: string;
+  hash?: string;
+  /** The last message of a `Stop`, up to 8,000 characters. */
+  last?: string;
+}
+
+/** What the events of an agent add up to. */
+export interface Observed {
+  state: AgentState;
+  since: number;
+  detail?: string;
+  session?: string;
+  /** The agent's last message, from the last `Stop`. */
+  last?: string;
+}
+
+/** agent-events.ts: the files of the hooks. */
+export interface AgentEvents {
+  /** The file the hook of this agent appends to. */
+  file(agent: string): string;
+  /** Reads what is in the file (events written while the daemon was stopped too) and follows it from then on. */
+  follow(agent: string): void;
+  /** Its terminal opened now: the state is `unknown` when no event comes within 15 s. */
+  started(agent: string): void;
+  /** Its terminal is gone: `stopped`. */
+  ended(agent: string): void;
+  /** Stops following and deletes the file. */
+  forget(agent: string): void;
+  observed(agent: string): Observed;
+  /** Reads the file now instead of at the next look, so a caller that is about to press Enter sees what was written up to this moment. */
+  refresh(agent: string): Observed;
+  /** Each event once, in the order of the file, with what they add up to. Not called for the ones `follow` found, only for later ones. */
+  onEvent: ((agent: string, event: AgentEvent, observed: Observed) => void) | undefined;
+  /** The state changed, by an event or by time. */
+  onState: ((agent: string, observed: Observed) => void) | undefined;
+  dispose(): void;
+}
+
+// ---- Worktrees
+
+/** worktrees.ts */
+export interface Worktrees {
+  /** A worktree of the repository `project` is in, with `folder` in it that matches the project's; undefined when it is in none. */
+  create(input: { agent: string; name: string; project: string }): Promise<{ worktree: AgentWorktree; folder: string } | undefined>;
+  /** Removes it with its branch, when it has no change and no commit of its own; otherwise all of it stays and `kept` is true. */
+  remove(worktree: AgentWorktree): Promise<{ kept: boolean }>;
+}
+
+// ---- Tasks
+
+export type TaskColumn = 'todo' | 'doing' | 'needs' | 'check' | 'done';
+
+export type TaskMaker = { kind: 'person' } | { kind: 'agent'; id: string; name: string };
+
+/**
+ * `waiting`: not sent yet. `sent`: typed, no `UserPromptSubmit` with it yet. `delivered`: it came. `notDelivered`: it did not within 10 s.
+ * `withheld`: the state changed between the paste and the Enter, so the text may stand in the input field.
+ */
+export type MessageState = 'waiting' | 'sent' | 'delivered' | 'notDelivered' | 'withheld';
+
+export interface TaskMessage { id: string; text: string; at: number; state: MessageState }
+
+/** A task, as `state/tasks.json` keeps it and the API answers with it. */
+export interface AgentTask {
+  id: string;
+  project: string;
+  title: string;
+  text: string;
+  agent?: string;
+  by: TaskMaker;
+  column: TaskColumn;
+  /** `last`: the last message of a turn that ended without a report. */
+  report?: { kind: 'done' | 'blocked' | 'last'; text: string; at: number };
+  /** The first one is the task itself, made when its turn comes. */
+  messages: TaskMessage[];
+  createdAt: number;
+  changedAt: number;
+  /** Closed without being done. */
+  dropped?: true;
+}
+
+export type TasksEvent = { type: 'task.changed'; task: AgentTask } | { type: 'task.removed'; task: string };
+
+/** agent-tasks.ts. `by` is who asks: the person on the page, or an agent through the tools. The bodies can hold anything. */
+export interface TasksApi {
+  list(): { tasks: AgentTask[] };
+  /** `{project, title, text, agent?}` */
+  add(body: Record<string, unknown>, by: TaskMaker): { task: AgentTask };
+  /** `{task, agent: string | null}`: only for a task in To do. */
+  assign(body: Record<string, unknown>): { task: AgentTask };
+  /** `{task, text}`: a message to the same agent; the card goes back to Doing. */
+  reply(body: Record<string, unknown>, by: TaskMaker): { task: AgentTask };
+  /** `{task, dropped?: boolean}` */
+  close(body: Record<string, unknown>, by: TaskMaker): { task: AgentTask };
+  /** `{kind: 'done' | 'blocked', text}` on the current task of `agent`. */
+  report(body: Record<string, unknown>, agent: string): { task: AgentTask };
+  /** The task in Doing or Needs you of an agent. */
+  current(agent: string): AgentTask | undefined;
+  /** An agent was removed: its open tasks go to To do without an agent. */
+  agentRemoved(agent: string): void;
+}
+
+// ---- Sending
+
+/** agent-send.ts: types messages into the terminals of agents, by the rules of part 4 of the spec. */
+export interface MessageSender {
+  /** Puts it behind the ones that wait for this agent. `onMessage` tells what becomes of it. */
+  send(agent: string, message: { id: string; text: string }): void;
+  /** Takes back a message that still waits; false when it was sent already. */
+  drop(agent: string, message: string): boolean;
+  /** The person says the input field is theirs to give: ends a hold. The agent must still be idle for a message to go out. */
+  sendNow(agent: string): void;
+  hold(agent: string): Hold | undefined;
+  onMessage: ((agent: string, message: string, state: MessageState) => void) | undefined;
+  onHold: ((agent: string, hold: Hold | undefined) => void) | undefined;
+  /** What the sender is told: an event of the hooks, a change of the state, and that a person typed in the terminal of the agent. */
+  event(agent: string, event: AgentEvent): void;
+  state(agent: string, state: AgentState): void;
+  typed(agent: string): void;
+  forget(agent: string): void;
+  dispose(): void;
+}
+
+// ---- Tools
+
+/** agent-tools.ts: the tools of the leader and of the agents, on a loopback port of their own. */
+export interface AgentTools {
+  start(): Promise<void>;
+  /** The file for `--mcp-config` of an agent that starts now, mode 0600, with a new token that only this agent has. */
+  configFor(agent: string): string;
+  /** Whether the running agent was given another address than the one the tools have now. */
+  lost(agent: string): boolean;
+  /** The agent stopped or was removed: its token is no longer good and its file is gone. */
+  revoke(agent: string): void;
+  dispose(): Promise<void>;
+}

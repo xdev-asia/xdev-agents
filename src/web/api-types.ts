@@ -3,7 +3,9 @@ import type { PublicAccount } from '../daemon/accounts';
 import type { ProjectWarning, PublicProject } from '../daemon/projects';
 import type { SettingView } from '../daemon/settings';
 import type { PublicTerminalInfo } from '../daemon/terminals';
+import type { AgentsEvent, AgentState, AgentStatus, AgentTask, PublicAgent, TaskColumn, TaskMessage, TasksEvent } from '../daemon/agent-types';
 
+export type { AgentsEvent, AgentState, AgentStatus, AgentTask, PublicAgent, TaskColumn, TaskMessage, TasksEvent };
 export type { ProjectWarning, PublicAccount, PublicProject, PublicTerminalInfo, SettingView };
 
 export interface ProjectsAnswer { projects: PublicProject[]; warnings: ProjectWarning[] }
@@ -12,6 +14,11 @@ export interface TerminalsAnswer { terminals: PublicTerminalInfo[] }
 export interface OpenAnswer { terminal: PublicTerminalInfo; capture: boolean }
 export interface TicketAnswer { terminal: string; ticket: string; port: number }
 export interface SettingsAnswer { settings: SettingView[] }
+export interface AgentsAnswer { agents: PublicAgent[] }
+export interface AgentAnswer { agent: PublicAgent }
+export interface AgentRemovedAnswer { removed: true; kept?: { path: string; branch: string } }
+export interface TasksAnswer { tasks: AgentTask[] }
+export interface TaskAnswer { task: AgentTask }
 
 export type Provider = 'claude' | 'codex' | 'gemini';
 export type LaunchAction = 'open' | 'bypass' | 'signIn';

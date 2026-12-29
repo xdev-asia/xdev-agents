@@ -31,6 +31,9 @@ export const variables = {
   /** The clock of the status line in tests. */
   quotaNow: variable('QUOTA_NOW'),
   claudeSettings: variable('CLAUDE_SETTINGS'),
+  /** The program that writes the events of an agent, and the file it appends to. */
+  eventHook: variable('EVENT_HOOK'),
+  eventFile: variable('EVENT_FILE'),
   conptyDll: variable('CONPTY_DLL'),
   /** For tests: `none` makes every terminal library fail to load. */
   testPtyModules: variable('TEST_PTY_MODULES')

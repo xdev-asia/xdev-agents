@@ -40,6 +40,27 @@ interface AgentTask {
 
 A review by an agent that did not write the code comes after step 8, for the engine and for the page. Its findings are repaired before the first merge into `main`.
 
+## Working side by side
+
+After step 1 the parts of steps 2 to 9 are written at the same time, each in a worktree and on a branch `work/<part>` of its own, against the interfaces of `src/daemon/agent-types.ts`. They are put on `feat/part-1` one by one, with all tests run after each.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /api/agents` | | `{agents}` |
+| `POST /api/agents/add` | `{name, account, project, worktree?, leader?, bypass?}` | `{agent}` |
+| `POST /api/agents/start`, `/stop` | `{agent}` | `{agent}` |
+| `POST /api/agents/change` | `{agent, name?, leader?}` | `{agent}` |
+| `POST /api/agents/remove` | `{agent}` | `{removed, kept?}` |
+| `POST /api/agents/send-now` | `{agent}` | `{agent}` |
+| `GET /api/tasks` | | `{tasks}` |
+| `POST /api/tasks/add` | `{project, title, text, agent?}` | `{task}` |
+| `POST /api/tasks/assign` | `{task, agent}` | `{task}` |
+| `POST /api/tasks/reply` | `{task, text}` | `{task}` |
+| `POST /api/tasks/close` | `{task, dropped?}` | `{task}` |
+| `POST /api/accounts/link` | `{provider, name, path}` | the account, with `linked: true` |
+
+The message field of an agent replies on its task in Doing, Needs you or To check, the newest first; without one it makes a task whose title is the first line.
+
 ## Choices made here
 
 | # | Question | Choice | Instead of |
