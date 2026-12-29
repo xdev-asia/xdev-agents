@@ -47,7 +47,7 @@ An agent is a name, an account, a project, a folder and the id of its CLI sessio
 - It runs as a terminal of the daemon, so the person can open it, watch it and type in it. It keeps running when the page or the daemon stops.
 - **Start** after a stop or a restart of the computer opens the same Claude conversation with `--resume`.
 - **Folder:** in a git repository a new agent gets a worktree of its own on the branch `xdev/agent/<name>`, so two agents do not write to the same files. The person can choose the project's folder instead.
-- **Permissions:** the CLI asks as usual. The bypass mode of the CLI can be chosen, under two conditions: a trusted project and a yes in a dialog.
+- **Permissions:** the CLI asks as usual, except for the app's own six tools (part 5), which the settings file of each agent allows (decided by the owner on 2026-12-29): an agent that reports the end of its task would otherwise wait for the person. The bypass mode of the CLI can be chosen, under two conditions: a trusted project and a yes in a dialog.
 - **Remove** closes the terminal. A worktree with changes or commits of its own is kept, and the page says where it is.
 
 ### 2. What an agent is doing
