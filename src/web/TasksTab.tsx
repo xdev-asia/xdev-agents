@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Banner, Board, BoardCard, BoardColumn, Button, Composer, DescriptionList, Drawer, EmptyState, MenuButton, Select, StatusDot, Tag, type MenuEntry } from '@xdev-asia/ui';
-import { useAgents, useNow } from './agents-data';
-import { agentState, boardColumns, columnTitles, holdsBack, messageWords, projectName, reportTitle, shortName, span, stateLine, textProblem } from './agents-view';
+import { useAgents, useDraft, useNow } from './agents-data';
+import { asksOn, boardColumns, columnTitles, holdsBack, messageWords, projectName, reportTitle, shortName, span, stateLine, taskSince, textProblem, unsent, waitingHint } from './agents-view';
 import type { AgentTask, PublicAgent, PublicProject } from './api-types';
 import { messageOf, notify } from './common';
 
@@ -38,15 +38,17 @@ function CardButtons({ children }: { children: ReactNode }): ReactNode {
 
 /** One task: who has it, what the agent said last, what became of the last message, and the next step for the person. */
 export function TaskCard({ task, projects, showProject, actions }: { task: AgentTask; projects: readonly PublicProject[]; showProject?: boolean; actions: TaskActions }): ReactNode {
-  const { agents } = useAgents();
+  const { agents, tasks } = useAgents();
   const now = useNow();
   const agent = agents.find(item => item.id === task.agent), name = agent?.name ?? 'the agent';
-  const last = task.messages[task.messages.length - 1], words = last && messageWords(last.state, name, { hold: agent?.hold, blocks: holdsBack(task) });
-  const asks = task.column === 'needs' && !!agent && (agentState(agent) === 'needs' || agentState(agent) === 'limit');
+  const last = task.messages[task.messages.length - 1], words = last && messageWords(last.state, name, { waits: agent && waitingHint(agent), blocks: holdsBack(task) });
+  // Not the question of another task: this one may be blocked and wait for a reply.
+  const asks = !!agent && asksOn(task, agent, tasks);
+  const since = taskSince(task, agent, tasks), time = since === undefined ? undefined : span(now - since) + (task.column === 'todo' ? ' old' : task.column === 'done' ? ' ago' : '');
   // A message that did not arrive needs an answer in every column; the column itself is the daemon's word, whatever was clicked before.
   const answer = canReply(task, agent) && (holdsBack(task) || task.column === 'check' || (task.column === 'needs' && !asks));
   const facts = [
-    actions.openAgent && (agent?.name ?? (task.column === 'todo' ? 'Nobody yet' : undefined)), showProject && projectName(task.project, projects), span(now - task.changedAt)
+    actions.openAgent && (agent?.name ?? (task.column === 'todo' ? 'Nobody yet' : undefined)), showProject && projectName(task.project, projects), time
   ].filter(Boolean).join(' · ');
   return (
     <BoardCard
@@ -87,10 +89,15 @@ export function TaskCard({ task, projects, showProject, actions }: { task: Agent
   );
 }
 
-/** The field for a message; the text stays when it was not sent, and while the person looks elsewhere. */
-export function MessageField({ draft, label, placeholder, focus, onSend }: { draft: string; label: string; placeholder: string; focus?: boolean; onSend: (text: string) => Promise<void> }): ReactNode {
+/**
+ * The field for a message; the text stays when it was not sent, and while the person looks elsewhere. `target`: the task (null: a new one)
+ * that a message is for when it is begun now; it is kept with the text. `onSend` answers with the task that what follows is for.
+ */
+export function MessageField({ draft: key, label, placeholder, focus, target, onSend }: {
+  draft: string; label: string; placeholder: string; focus?: boolean; target?: string | null; onSend: (text: string) => Promise<string | null | undefined>;
+}): ReactNode {
   const { drafts } = useAgents();
-  const [text, setText] = useState(drafts.get(draft) ?? '');
+  const { text } = useDraft(key);
   const [error, setError] = useState('');
   const busy = useRef(false);
   const box = useRef<HTMLDivElement>(null);
@@ -98,14 +105,18 @@ export function MessageField({ draft, label, placeholder, focus, onSend }: { dra
   // After the panel around it has taken the focus for its first control.
   useEffect(() => { if (focus) { const frame = requestAnimationFrame(() => box.current?.querySelector('textarea')?.focus()); return () => cancelAnimationFrame(frame); } }, [focus]);
   function change(value: string): void {
-    setText(value);
-    if (value) drafts.set(draft, value); else drafts.delete(draft);
+    const begun = drafts.get(key);
+    drafts.set(key, { text: value, target: begun.text && begun.target !== undefined ? begun.target : target });
   }
   async function send(): Promise<void> {
     if (busy.current || tooLong) return;
     busy.current = true;
     setError('');
-    try { await onSend(text); change(''); } catch (failure) { setError(messageOf(failure)); } finally { busy.current = false; }
+    try {
+      const next = await onSend(text);
+      // The person may have typed on, and the field may be another one by now.
+      drafts.set(key, { text: unsent(drafts.get(key).text, text), target: next });
+    } catch (failure) { setError(messageOf(failure)); } finally { busy.current = false; }
   }
   return (
     <div className="app-message" ref={box}>
@@ -117,12 +128,13 @@ export function MessageField({ draft, label, placeholder, focus, onSend }: { dra
 
 /** Everything of one task: its text, what the agent reported, each message with what became of it, and a reply. */
 export function TaskDrawer({ task, reply, projects, actions, onClose }: { task: AgentTask; reply?: boolean; projects: readonly PublicProject[]; actions: TaskActions; onClose: () => void }): ReactNode {
-  const { agents, send } = useAgents();
+  const { agents, tasks, send } = useAgents();
   const now = useNow();
   const agent = agents.find(item => item.id === task.agent), name = agent?.name ?? 'the agent';
-  const column = columnTitles.find(item => item.id === task.column)?.title ?? task.column;
+  const column = task.dropped ? 'Dropped' : columnTitles.find(item => item.id === task.column)?.title ?? task.column;
+  const since = task.column === 'todo' ? undefined : taskSince(task, agent, tasks);
   const facts = [
-    { term: 'State', value: `${task.dropped ? 'Dropped' : column} for ${span(now - task.changedAt)}` },
+    { term: 'State', value: since === undefined ? column : task.column === 'done' ? `${column} ${span(now - since)} ago` : `${column} for ${span(now - since)}` },
     { term: 'Agent', value: agent ? `${agent.name} (${stateLine(agent, now).word.toLowerCase()})` : 'Nobody yet' },
     { term: 'Project', value: projectName(task.project, projects) },
     { term: 'From', value: task.by.kind === 'agent' ? `${task.by.name}, an agent` : 'You' },
@@ -157,7 +169,7 @@ export function TaskDrawer({ task, reply, projects, actions, onClose }: { task: 
             <h3 id="task-messages" className="app-strong">Messages to {name}</h3>
             <ol className="app-messages">
               {task.messages.map((message, index) => {
-                const words = messageWords(message.state, name, { hold: agent?.hold, blocks: index === task.messages.length - 1 && holdsBack(task) });
+                const words = messageWords(message.state, name, { waits: agent && waitingHint(agent), blocks: index === task.messages.length - 1 && holdsBack(task) });
                 return (
                   <li key={message.id} className="app-part">
                     <p className="app-text">{index ? message.text : 'The task itself'}</p>
@@ -173,7 +185,7 @@ export function TaskDrawer({ task, reply, projects, actions, onClose }: { task: 
           <section className="app-part" aria-label="Reply">
             <MessageField
               draft={task.id} label={`Reply to ${name}`} placeholder={`Reply to ${name}…`} focus={reply}
-              onSend={async text => { await send('/api/tasks/reply', { task: task.id, text: text.trim() }); notify('Reply given.'); }}
+              onSend={async text => { await send('/api/tasks/reply', { task: task.id, text: text.trim() }); notify('Reply given.'); return undefined; }}
             />
             {task.column === 'done' ? <p className="app-muted">A reply opens this task again.</p> : null}
           </section>

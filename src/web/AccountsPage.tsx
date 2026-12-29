@@ -3,7 +3,9 @@ import { Banner, Button, DataTable, Dialog, EmptyState, Field, FormDialog, IconB
 import { providers, type AccountsAnswer, type LaunchAction, type OpenAnswer, type Provider, type ProjectsAnswer, type PublicAccount, type PublicProject } from './api-types';
 import { quotaBars } from './quota';
 import { ConfirmDialog, Loaded, messageOf, notify, useApi, useLoad, type ConfirmRequest } from './common';
-import { useDialogFocus } from './focus';
+import { useAgents } from './agents-data';
+import { someNames } from './agents-view';
+import { useDialogFocus, useReturnFocus } from './focus';
 
 /** `linked`: its sign-in folder is one of this computer, used in place, and stays when the account is removed. */
 type Account = PublicAccount & { linked?: true };
@@ -68,6 +70,7 @@ function LinkAccountDialog({ onClose, onAdded }: { onClose: () => void; onAdded:
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const content = useRef<HTMLDivElement>(null);
+  useReturnFocus();
   useDialogFocus(content);
   async function link(): Promise<void> {
     setTried(true);
@@ -222,6 +225,7 @@ function OpenTerminalDialog({ account, projects, onClose, onOpened }: { account:
 
 export function AccountsPage({ onOpened }: { onOpened: (terminal: string) => void }): ReactNode {
   const api = useApi();
+  const { agents, status } = useAgents();
   const { state, reload } = useLoad(() => api.get<AccountsAnswer>('/api/accounts'), []);
   const projects = useLoad(() => api.get<ProjectsAnswer>('/api/projects'), []);
   const [adding, setAdding] = useState(false);
@@ -232,14 +236,23 @@ export function AccountsPage({ onOpened }: { onOpened: (terminal: string) => voi
   const projectList = useMemo(() => (projects.state.status === 'ready' ? projects.state.data.projects : []), [projects.state]);
 
   function askRemove(account: Account): void {
+    const names = agents.filter(agent => agent.account === account.id).map(agent => agent.name);
+    const agentsToo = names.length ? <p className="app-text">{`${someNames(names)} ${names.length === 1 ? 'works' : 'work'} with this account and cannot be started any more after this: an agent keeps the account it was made with.`}</p>
+      : status === 'ready' ? null : <p>Agents that work with this account cannot be started any more after this.</p>;
     setConfirm({
       title: `Remove ${account.name}?`,
       body: account.linked ? (
-        <p>This closes the terminals that use {account.name}. The folder with its sign-in belongs to this computer and stays as it is.</p>
+        <>
+          <p>This closes the terminals that use {account.name}. The folder with its sign-in belongs to this computer and stays as it is.</p>
+          {agentsToo}
+        </>
       ) : (
-        <p>
-          This closes the terminals that use {account.name} and deletes its folder. The sign-in and the history the CLI keeps there are gone, and this cannot be undone.
-        </p>
+        <>
+          <p>
+            This closes the terminals that use {account.name} and deletes its folder. The sign-in and the history the CLI keeps there are gone, and this cannot be undone.
+          </p>
+          {agentsToo}
+        </>
       ),
       confirmLabel: 'Remove account',
       danger: true,

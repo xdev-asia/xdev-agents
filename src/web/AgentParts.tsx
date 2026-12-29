@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { MenuButton, StatusDot, type MenuEntry, type StatusDotProps } from '@xdev-asia/ui';
 import { useNow } from './agents-data';
-import { agentState, noTasksReason, startProblem, stateLine } from './agents-view';
+import { agentState, noTasksReason, shownState, startProblem, stateLine, type ShownAgent } from './agents-view';
 import type { AgentState, PublicAgent, PublicProject } from './api-types';
 
 /** What the list and the page of an agent let the person do; the page that shows them asks first where that is needed. */
@@ -21,11 +21,11 @@ const dots: Record<AgentState, StatusDotProps> = {
 };
 
 /** `Needs you · 2 min`, with its dot. */
-export function AgentStateText({ agent }: { agent: PublicAgent }): ReactNode {
+export function AgentStateText({ agent }: { agent: ShownAgent }): ReactNode {
   const { word, time } = stateLine(agent, useNow());
   return (
     <span className="app-state">
-      <StatusDot {...dots[agentState(agent)]} label={<span className="app-strong">{word}</span>} />
+      <StatusDot {...dots[shownState(agent)]} label={<span className="app-strong">{word}</span>} />
       {time ? <span className="app-state-time">{time}</span> : null}
     </span>
   );

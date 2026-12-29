@@ -2,6 +2,7 @@
 /* The names of the pages are short, and the terminals and the board want the width. */
 :root { --w-side: 13.5rem; }
 .app-stack { display: flex; flex-direction: column; gap: var(--x-space-4); min-width: 0; }
+.app-loaded { display: contents; }
 .app-pane { display: flex; justify-content: center; padding: var(--x-space-8) 0; }
 .app-center { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--x-space-4); padding: var(--x-space-6); }
 .app-muted { margin: 0; font: var(--type-status); color: var(--text-2); }
@@ -18,7 +19,7 @@
 .app-setting-control > .app-tags { justify-content: flex-end; }
 .app-term { display: flex; flex-direction: column; gap: var(--x-space-3); min-width: 0; }
 .app-term-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--x-space-3); }
-.app-term-bar { display: flex; align-items: center; gap: var(--x-space-2); }
+.app-term-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2); }
 .app-term-host {
   height: calc(100dvh - 20rem);
   min-height: 15rem;
@@ -32,6 +33,8 @@
 /* xterm.js paints it black and gives it a scroll bar, which show below the last row; the scroll bar in use is another element. */
 .app-term-host .xterm .xterm-viewport { background-color: transparent; overflow: hidden; }
 .app-term-host:focus-within { outline: 2px solid var(--x-color-focus); outline-offset: 1px; }
+/* The text for a screen reader lies over the rows; the switch and its label stay on one line. */
+.app-term-reader { white-space: nowrap; }
 .app-term-leave { margin-left: auto; white-space: nowrap; }
 /* A phone has no such key, and little room. */
 @media (width < 40rem) { .app-term-leave { display: none; } }
@@ -90,6 +93,7 @@
 .app-agent { display: flex; flex-direction: column; gap: var(--x-space-4); }
 .app-agent > .x-page-header { margin-bottom: 0; }
 .app-facts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-1) var(--x-space-4); font: var(--type-status); }
+.app-note { padding: 0; font: var(--type-body); color: var(--text-2); }
 .app-agent-panes, .app-agent-side { display: flex; flex-direction: column; gap: var(--x-space-4); min-width: 0; }
 .app-agent-side > * { flex: none; }
 .app-agent-terminal { min-width: 0; }

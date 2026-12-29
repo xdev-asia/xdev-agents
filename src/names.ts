@@ -40,7 +40,7 @@ export const variables = {
 } as const;
 
 /** What the page keeps in the browser. */
-export const storageKeys = { session: `${commandName}.session`, theme: `${commandName}.theme` } as const;
+export const storageKeys = { session: `${commandName}.session`, theme: `${commandName}.theme`, screenReader: `${commandName}.screen-reader` } as const;
 /** The desktop app adds this to its user agent, and the page then names the app menu in place of the command. */
 export const desktopMarker = 'xDevAgentsDesktop';
 

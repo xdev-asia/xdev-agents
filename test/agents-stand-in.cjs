@@ -41,7 +41,7 @@ function sample(now = Date.now()) {
       agent('web', personal, shop, { state: 'working', since: now - 3 * minute, detail: 'Edit src/checkout/Page.tsx' }),
       agent('docs', personal, docs, { state: 'idle', since: now - 12 * minute }, { hold: 'typed' }),
       agent('tests', codex, shop, { state: 'unknown', since: now - 20 * minute, outputAt: now - 3_000 }),
-      agent('release', work, tools, { state: 'stopped', since: now - 26 * 60 * minute }, { worktree: false })
+      agent('release', work, tools, { state: 'stopped', since: now - 26 * 60 * minute, detail: 'Claude Code ended with code 1.' }, { worktree: false })
     ],
     tasks: [
       task(1, 'Checkout with a saved card', 'doing', 'leader', { text: 'Split the checkout work and give it to backend and web.', minutes: 9 }),
@@ -72,7 +72,7 @@ async function startStandIn(data = sample()) {
   const terminal = (id, name) => ({ id, name, shellPath: 'claude', cols: 80, rows: 24, created: Date.now(), exited: false });
   const terminals = state.agents.filter(agent => agent.terminal).map(agent => terminal(agent.terminal, agent.name));
   const calls = [], failures = new Map(), typed = new Map(), pages = new Set();
-  let port = 0, kept;
+  let port = 0, kept, streamPort;
 
   const emit = event => { for (const page of pages) page.send(JSON.stringify({ channel: 'events', ...event })); };
   const change = (list, event, key) => (id, patch) => {
@@ -97,7 +97,7 @@ async function startStandIn(data = sample()) {
     'GET /api/accounts': () => ({ accounts: state.accounts }),
     'GET /api/projects': () => ({ projects: state.projects, warnings: [] }),
     'GET /api/terminals': () => ({ terminals }),
-    'POST /api/terminals/ticket': body => ({ terminal: body.terminal, ticket: 'a.b', port }),
+    'POST /api/terminals/ticket': body => ({ terminal: body.terminal, ticket: 'a.b', port: streamPort ?? port }),
     'POST /api/projects/trust': body => {
       const project = state.projects.find(item => item.path === body.path) ?? refuse(404, 'There is no such project.');
       project.trusted = body.trusted;
@@ -108,9 +108,18 @@ async function startStandIn(data = sample()) {
       state.accounts.push(account);
       return account;
     },
-    'POST /api/accounts/remove': body => { state.accounts = state.accounts.filter(account => account.id !== body.account); return { removed: true }; },
+    'POST /api/accounts/remove': body => {
+      state.accounts = state.accounts.filter(account => account.id !== body.account);
+      // As in the daemon the terminals of the account close, and its agents stay without it.
+      for (const agent of state.agents.filter(item => item.account === body.account)) changeAgent(agent.id, { accountName: undefined, quota: undefined, terminal: undefined, hold: undefined, status: { state: 'stopped', since: Date.now() } });
+      return { removed: true };
+    },
+    'POST /api/projects/remove': body => { state.projects = state.projects.filter(project => project.path !== body.path); return { removed: true }; },
     'POST /api/agents/add': body => {
       const account = state.accounts.find(item => item.id === body.account) ?? refuse(404, 'There is no such account.');
+      const trusted = state.projects.find(project => project.path === body.project)?.trusted;
+      if (body.bypass && !trusted) refuse(403, 'Trust this project before an agent in it gets the bypass mode.');
+      if (body.worktree !== false && !trusted) refuse(403, 'Trust this project before an agent in it gets a worktree.');
       if (state.agents.some(agent => agent.name === body.name && agent.project === body.project)) refuse(409, 'An agent of this project has that name.');
       const agent = {
         id: randomUUID(), name: body.name, account: account.id, accountName: account.name, provider: account.provider, project: body.project, folder: body.project, leader: !!body.leader, bypass: !!body.bypass, createdAt: Date.now(),
@@ -142,7 +151,13 @@ async function startStandIn(data = sample()) {
       return { removed: true, ...(kept ? { kept } : {}) };
     },
     'POST /api/tasks/add': body => {
-      const now = Date.now(), task = { id: randomUUID(), project: body.project, title: body.title, text: body.text, ...(body.agent ? { agent: body.agent } : {}), by: { kind: 'person' }, column: 'todo', messages: [], createdAt: now, changedAt: now };
+      const now = Date.now(), open = state.tasks.some(task => task.agent === body.agent && ['doing', 'needs'].includes(task.column));
+      // An idle agent without another task gets it at once.
+      const begins = body.agent && !open && state.agents.find(agent => agent.id === body.agent)?.status.state === 'idle';
+      const task = {
+        id: randomUUID(), project: body.project, title: body.title, text: body.text, ...(body.agent ? { agent: body.agent } : {}), by: { kind: 'person' },
+        column: begins ? 'doing' : 'todo', messages: begins ? [message(body.text, 'waiting')] : [], createdAt: now, changedAt: now
+      };
       state.tasks.push(task);
       emit({ type: 'task.changed', task });
       return { task };
@@ -197,6 +212,17 @@ async function startStandIn(data = sample()) {
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   port = server.address().port;
   return {
+    /** The port in the tickets of the terminals, when it is not this one: the CSP of the page does not allow it. */
+    streamsOn: other => { streamPort = other; },
+    /** What the daemon tells of a turn of `agent` on `task` that ended with an error (`StopFailure`), or with a report that it is blocked. */
+    failTurn(agent, task, text) {
+      changeTask(task, { column: 'needs', report: { kind: 'last', text, at: Date.now() } });
+      changeAgent(agent, { status: { state: 'idle', since: Date.now(), detail: text } });
+    },
+    block(agent, task, text) {
+      changeTask(task, { column: 'needs', report: { kind: 'blocked', text, at: Date.now() } });
+      changeAgent(agent, { status: { state: 'idle', since: Date.now() } });
+    },
     port, url: `http://127.0.0.1:${port}/#code=stand-in`, state, terminals, calls, typed, emit, changeAgent, changeTask,
     /** The next request to `path` is refused with this. */
     refuse: (path, status, error) => failures.set(path, { status, error }),

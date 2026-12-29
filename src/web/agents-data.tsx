@@ -1,16 +1,36 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useSyncExternalStore } from 'react';
-import { noData, reduceAgents, type AgentsState } from './agents-view';
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { noData, reduceAgents, withAsks, type AgentsState, type Draft, type ShownAgent } from './agents-view';
 import type { AgentsAnswer, AgentTask, PublicAgent, TasksAnswer } from './api-types';
 import { messageOf } from './common';
 import type { Api } from './session';
 import type { EventsListener } from './TerminalsPage';
 
+/** Texts that were begun and not sent, by agent, by task and one for a new task: they stay while the person looks at another page. */
+export class Drafts {
+  private readonly drafts = new Map<string, Draft>();
+  private readonly listeners = new Set<() => void>();
+
+  get(key: string): Draft { return this.drafts.get(key) ?? noDraft; }
+
+  /** Undefined, or a draft without any text, forgets it. */
+  set(key: string, draft?: Draft): void {
+    if (draft && (draft.text || draft.title)) this.drafts.set(key, draft); else this.drafts.delete(key);
+    for (const changed of [...this.listeners]) changed();
+  }
+
+  subscribe = (changed: () => void): (() => void) => {
+    this.listeners.add(changed);
+    return () => { this.listeners.delete(changed); };
+  };
+}
+const noDraft: Draft = { text: '' };
+
 export interface AgentsData extends AgentsState {
+  agents: ShownAgent[];
   reload(): void;
   /** Posts to `/api/agents/…` or `/api/tasks/…` and shows the agent or task of the answer. */
   send<T>(path: string, body: Record<string, unknown>): Promise<T>;
-  /** Messages that were begun and not sent, by agent or task: they stay while the person looks at another page. */
-  drafts: Map<string, string>;
+  drafts: Drafts;
 }
 
 /** The agents and tasks, read once and then kept up to date by the `events` channel; for the whole page, whichever part is shown. */
@@ -19,7 +39,7 @@ export function useAgentsData(api: Api, subscribe: (listener: EventsListener) =>
   const latest = useRef(state);
   latest.current = state;
   const reads = useRef(0);
-  const drafts = useRef(new Map<string, string>()).current;
+  const [drafts] = useState(() => new Drafts());
 
   const reload = useCallback(() => {
     const read = ++reads.current;
@@ -49,7 +69,8 @@ export function useAgentsData(api: Api, subscribe: (listener: EventsListener) =>
     return answer;
   }, [api]);
 
-  return useMemo(() => ({ ...state, reload, send, drafts }), [state, reload, send, drafts]);
+  const agents = useMemo(() => withAsks(state.agents, state.tasks), [state.agents, state.tasks]);
+  return useMemo(() => ({ ...state, agents, reload, send, drafts }), [state, agents, reload, send, drafts]);
 }
 
 export const AgentsContext = createContext<AgentsData | undefined>(undefined);
@@ -58,6 +79,12 @@ export function useAgents(): AgentsData {
   const data = useContext(AgentsContext);
   if (!data) throw new Error('The agents are used before the page is signed in.');
   return data;
+}
+
+/** The draft with this key, drawn again when it changes. */
+export function useDraft(key: string): Draft {
+  const { drafts } = useAgents();
+  return useSyncExternalStore(drafts.subscribe, () => drafts.get(key));
 }
 
 const clocks = new Set<() => void>();

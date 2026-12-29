@@ -64,12 +64,16 @@ export function useDialogFocus(content: RefObject<HTMLElement | null>): void {
   });
 }
 
-/** For a component that shows several dialogs one after the other: the control that opened the first gets the focus back at the end. */
+/**
+ * The control that opened a dialog gets the focus back at the end: for a component that shows several dialogs one after the other, and for
+ * a FormDialog whose first field has `autoFocus`, which takes the focus before the dialog looks where it was.
+ */
 export function useReturnFocus(): void {
   const opener = useRef(document.activeElement as HTMLElement | null);
   useEffect(() => () => {
     const element = opener.current;
-    setTimeout(() => { if (document.activeElement === document.body && element?.isConnected) element.focus(); });
+    // After the dialog let go of the rest of the page (`inert`), and before the next key: a timer can come when another dialog has closed.
+    queueMicrotask(() => { if (document.activeElement === document.body && element?.isConnected) element.focus(); });
   }, []);
 }
 

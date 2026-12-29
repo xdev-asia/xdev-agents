@@ -42,10 +42,11 @@ export class Boundary extends Component<{ what: string; children: ReactNode }, {
   }
 }
 
-export type Load<T> = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: T };
+/** `message` of one that is ready: why the last read failed. The data are those of the read before. */
+export type Load<T> = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: T; message?: string };
 
 /**
- * One read of the API. A reload keeps the data on screen until the new answer comes; a change of `deps` starts from loading.
+ * One read of the API. A reload keeps the data until the new answer comes, and also when none comes; a change of `deps` starts from loading.
  * `load` is read when it runs, so it may close over the latest state.
  */
 export function useLoad<T>(load: () => Promise<T>, deps: readonly unknown[]): { state: Load<T>; reload: () => void; set: (data: T) => void } {
@@ -63,7 +64,7 @@ export function useLoad<T>(load: () => Promise<T>, deps: readonly unknown[]): { 
     }
     latest.current().then(
       data => { if (live) setState({ status: 'ready', data }); },
-      error => { if (live) setState({ status: 'error', message: messageOf(error) }); }
+      error => { if (live) setState(current => ({ ...(current.status === 'ready' ? current : { status: 'error' }), message: messageOf(error) })); }
     );
     return () => { live = false; };
   }, [key, tick]);
@@ -72,17 +73,23 @@ export function useLoad<T>(load: () => Promise<T>, deps: readonly unknown[]): { 
   return { state, reload, set };
 }
 
+/** Says that a read failed, with a way to try again: nothing is there yet, or what is shown may be old. */
+export function LoadProblem({ state, reload, what }: { state: { status: Load<unknown>['status']; message?: string }; reload: () => void; what: string }): ReactNode {
+  if (state.message === undefined || state.status === 'loading') return null;
+  const old = state.status === 'ready';
+  return (
+    <Banner tone={old ? 'warn' : 'danger'} title={old ? `The ${what} could not be read again` : `The ${what} did not load`} action={<Button variant="secondary" onClick={reload}>Try again</Button>}>
+      {old ? `What is shown may be old. ${state.message}` : state.message}
+    </Banner>
+  );
+}
+
 /** The loading and error states of a page; the ready state (and its empty state) is the page's. */
 export function Loaded<T>({ state, reload, what, children }: { state: Load<T>; reload: () => void; what: string; children: (data: T) => ReactNode }): ReactNode {
   if (state.status === 'loading') return <div className="app-pane"><Spinner size="md" label={`Loading ${what}`} /></div>;
-  if (state.status === 'error') {
-    return (
-      <Banner tone="danger" title={`The ${what} did not load`} action={<Button variant="secondary" onClick={reload}>Try again</Button>}>
-        {state.message}
-      </Banner>
-    );
-  }
-  return children(state.data);
+  if (state.status === 'error') return <LoadProblem state={state} reload={reload} what={what} />;
+  // The same place for the children with and without the word: a terminal among them stays connected.
+  return <><LoadProblem state={state} reload={reload} what={what} /><div className="app-loaded">{children(state.data)}</div></>;
 }
 
 export interface ConfirmRequest {

@@ -3,10 +3,10 @@ import { Badge, Banner, Button, EmptyState, List, Meter, PageHeader, Tabs, Tag }
 import { AgentMenu, AgentStateText, type AgentActions } from './AgentParts';
 import { AgentView } from './AgentView';
 import { useAgents, useNow } from './agents-data';
-import { agentDetail, agentState, fullestWindow, groupAgents, needing, projectName, startProblem } from './agents-view';
+import { agentDetail, agentState, fullestWindow, groupAgents, needing, projectName, startProblem, stopQuestion, type ShownAgent } from './agents-view';
 import { AssignDialog, DropTaskDialog, NewAgentDialog, NewTaskDialog, RemoveAgentDialog, RenameAgentDialog, TrustDialog } from './AgentDialogs';
 import type { AccountsAnswer, AgentTask, ProjectsAnswer, PublicAgent, PublicProject } from './api-types';
-import { ConfirmDialog, Loaded, messageOf, notify, useApi, useLoad, type ConfirmRequest } from './common';
+import { ConfirmDialog, Loaded, LoadProblem, messageOf, notify, useApi, useLoad, type ConfirmRequest } from './common';
 import { focusItem, useKeepFocus } from './focus';
 import { TaskDrawer, TasksTab, type TaskActions } from './TasksTab';
 import type { EventsListener } from './TerminalsPage';
@@ -28,7 +28,7 @@ export interface AgentsPageProps {
   onOpenPage: (page: 'accounts' | 'projects') => void;
 }
 
-function AgentRow({ agent, actions, onOpen }: { agent: PublicAgent; actions: AgentActions; onOpen: () => void }): ReactNode {
+function AgentRow({ agent, actions, onOpen }: { agent: ShownAgent; actions: AgentActions; onOpen: () => void }): ReactNode {
   const { tasks } = useAgents();
   const bar = fullestWindow(agent.quota, useNow());
   const stopped = agentState(agent) === 'stopped', problem = stopped ? startProblem(agent, actions.projects) : undefined;
@@ -128,12 +128,12 @@ export function AgentsPage({ place, onPlace, subscribe, onOpenPage }: AgentsPage
       else void start(agent);
     },
     stop(agent) {
-      const state = agentState(agent);
-      if (state !== 'working' && state !== 'needs') { void stop(agent); return; }
+      const question = stopQuestion(agent);
+      if (!question) { void stop(agent); return; }
       setDialog({
         kind: 'confirm', request: {
           title: `Stop ${agent.name}?`, confirmLabel: 'Stop agent', danger: true,
-          body: <p>{state === 'working' ? 'It is working, and this turn ends unfinished.' : 'It waits for your answer, and the question is lost.'} A start goes on with the same conversation.</p>,
+          body: <p>{question}</p>,
           run: async () => { await send('/api/agents/stop', { agent: agent.id }); }
         }
       });
@@ -164,6 +164,12 @@ export function AgentsPage({ place, onPlace, subscribe, onOpenPage }: AgentsPage
     ...(opened ? {} : { openAgent: open })
   };
 
+  /** The answer of the trust counts at once; the list may take longer, or not come. */
+  function trusted(project: PublicProject): void {
+    if (projects.state.status === 'ready') projects.set({ ...projects.state.data, projects: projects.state.data.projects.map(item => (item.path === project.path ? project : item)) });
+    projects.reload();
+  }
+
   const close = () => setDialog(undefined);
   const waiting = needing(agents).length, checks = tasks.filter(task => task.column === 'needs' || task.column === 'check').length;
   const firstRun = data.status === 'ready' && !agents.length;
@@ -172,6 +178,8 @@ export function AgentsPage({ place, onPlace, subscribe, onOpenPage }: AgentsPage
     <div className="app-agents" ref={root}>
       {opened ? (
         <>
+          <LoadProblem state={data} reload={data.reload} what="agents" />
+          <LoadProblem state={projects.state} reload={projects.reload} what="projects" />
           {problem ? <ProblemBanner problem={problem} onClose={() => setProblem(undefined)} /> : null}
           <AgentView
             key={opened.id} agent={opened} projects={projectList} actions={actions} taskActions={taskActions} subscribe={subscribe}
@@ -191,6 +199,9 @@ export function AgentsPage({ place, onPlace, subscribe, onOpenPage }: AgentsPage
             )}
           />
           <div className="app-stack">
+            {data.status === 'ready' ? <LoadProblem state={data} reload={data.reload} what="agents" /> : null}
+            <LoadProblem state={projects.state} reload={projects.reload} what="projects" />
+            <LoadProblem state={accounts.state} reload={accounts.reload} what="accounts" />
             {problem ? <ProblemBanner problem={problem} onClose={() => setProblem(undefined)} /> : null}
             <Tabs
               label="Agents and tasks" idPrefix="agents" value={place.tab} onChange={tab => onPlace({ ...place, tab: tab as AgentsPlace['tab'] })}
@@ -211,7 +222,7 @@ export function AgentsPage({ place, onPlace, subscribe, onOpenPage }: AgentsPage
       {shown && shownTask ? <TaskDrawer key={shownTask.id} task={shownTask} reply={shown.reply} projects={projectList ?? []} actions={taskActions} onClose={() => setShown(undefined)} /> : null}
       {dialog?.kind === 'newAgent' && projectList && accountList ? (
         <NewAgentDialog
-          accounts={accountList} projects={projectList} onClose={close} onProjectsChanged={projects.reload} onOpenPage={onOpenPage}
+          accounts={accountList} projects={projectList} onClose={close} onTrusted={trusted} onOpenPage={onOpenPage}
           onNotStarted={(agent, reason) => setProblem({ title: `${agent.name} was made but did not start`, text: reason })}
         />
       ) : null}
@@ -219,7 +230,7 @@ export function AgentsPage({ place, onPlace, subscribe, onOpenPage }: AgentsPage
       {dialog?.kind === 'rename' ? <RenameAgentDialog agent={dialog.agent} onClose={close} /> : null}
       {dialog?.kind === 'remove' ? <RemoveAgentDialog agent={dialog.agent} tasks={tasks} onClose={close} /> : null}
       {dialog?.kind === 'trust' ? (
-        <TrustDialog project={dialog.project} confirmLabel="Trust and start" onClose={close} onTrusted={() => { projects.reload(); close(); void start(dialog.agent); }} />
+        <TrustDialog project={dialog.project} confirmLabel="Trust and start" onClose={close} onTrusted={project => { trusted(project); close(); void start(dialog.agent); }} />
       ) : null}
       {dialog?.kind === 'assign' ? <AssignDialog task={dialog.task} onClose={close} /> : null}
       {dialog?.kind === 'drop' ? <DropTaskDialog task={dialog.task} onClose={close} /> : null}
@@ -232,8 +243,9 @@ function ProblemBanner({ problem, onClose }: { problem: { title: string; text: s
   return <Banner tone="danger" title={problem.title} action={<Button size="sm" onClick={onClose}>Dismiss</Button>}>{problem.text}</Banner>;
 }
 
-/** The way to the first agent; each step has its button when its turn comes. */
+/** The way to the first agent; each step has its button when its turn comes. While accounts or projects are not read, nothing is said of them. */
 function FirstRun({ accounts, projects, onNewAgent, onOpenPage }: { accounts?: number; projects?: number; onNewAgent: () => void; onOpenPage: (page: 'accounts' | 'projects') => void }): ReactNode {
+  if (accounts === undefined || projects === undefined) return <EmptyState size="center" icon="agents" title="No agents yet" hint="An agent is a coding CLI that works in one of your projects." />;
   return (
     <EmptyState
       size="center" icon="agents" title="No agents yet" hint="An agent is a coding CLI that works in one of your projects. Three steps lead to the first one."

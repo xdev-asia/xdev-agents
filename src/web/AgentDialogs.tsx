@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Banner, Button, Checkbox, CopyButton, DescriptionList, Dialog, Field, FormDialog, Select, Textarea } from '@xdev-asia/ui';
 import { limits } from '../daemon/agent-types';
-import { useAgents, useNow } from './agents-data';
+import { useAgents, useDraft, useNow } from './agents-data';
 import { agentsFor, count, noTasksReason, projectName, stateLine, textProblem } from './agents-view';
 import { providers, type AgentAnswer, type AgentRemovedAnswer, type AgentTask, type PublicAccount, type PublicAgent, type PublicProject, type TaskAnswer } from './api-types';
 import { messageOf, notify, useApi } from './common';
@@ -24,7 +24,7 @@ function useRequest(): { busy: boolean; error: string; run: (request: () => Prom
 
 /** What a person agrees to when an agent starts for the first time in a project. */
 export function TrustDialog({ project, confirmLabel = 'Trust project', cancelLabel, onTrusted, onClose }: {
-  project: PublicProject; confirmLabel?: string; cancelLabel?: string; onTrusted: () => Promise<void> | void; onClose: () => void;
+  project: PublicProject; confirmLabel?: string; cancelLabel?: string; onTrusted: (project: PublicProject) => Promise<void> | void; onClose: () => void;
 }): ReactNode {
   const api = useApi();
   const content = useRef<HTMLDivElement>(null);
@@ -35,9 +35,9 @@ export function TrustDialog({ project, confirmLabel = 'Trust project', cancelLab
       modal alert tone="danger" title={`Trust ${project.name}?`} confirmLabel={confirmLabel} cancelLabel={cancelLabel} busy={busy} onCancel={onClose}
       onConfirm={() => {
         void run(async () => {
-          await api.post('/api/projects/trust', { path: project.path, trusted: true });
+          const { project: now } = await api.post<{ project: PublicProject }>('/api/projects/trust', { path: project.path, trusted: true });
           notify('Project trusted.');
-          await onTrusted();
+          await onTrusted(now);
         });
       }}
     >
@@ -54,13 +54,13 @@ export interface NewAgentProps {
   accounts: PublicAccount[];
   projects: PublicProject[];
   onClose: () => void;
-  onProjectsChanged: () => void;
+  onTrusted: (project: PublicProject) => void;
   /** The agent is there but did not start. */
   onNotStarted: (agent: PublicAgent, reason: string) => void;
   onOpenPage: (page: 'accounts' | 'projects') => void;
 }
 
-export function NewAgentDialog({ accounts, projects, onClose, onProjectsChanged, onNotStarted, onOpenPage }: NewAgentProps): ReactNode {
+export function NewAgentDialog({ accounts, projects, onClose, onTrusted, onNotStarted, onOpenPage }: NewAgentProps): ReactNode {
   const { send } = useAgents();
   const usable = projects.filter(project => !project.missing);
   const [step, setStep] = useState<'form' | 'trust' | 'bypass'>('form');
@@ -82,8 +82,8 @@ export function NewAgentDialog({ accounts, projects, onClose, onProjectsChanged,
 
   async function create(): Promise<void> {
     const made = await run(async () => {
-      const { agent } = await send<AgentAnswer>('/api/agents/add', { name: name.trim(), account: accountId, project: path, worktree, leader: leader && claude, bypass: bypass && trusted });
-      notify(`${agent.name} was made.`, 'ok', worktree && !agent.worktree ? `${project?.name} is not a git repository, so it works in the project's folder.` : undefined);
+      const { agent } = await send<AgentAnswer>('/api/agents/add', { name: name.trim(), account: accountId, project: path, worktree: worktree && trusted, leader: leader && claude, bypass: bypass && trusted });
+      notify(`${agent.name} was made.`, 'ok', worktree && trusted && !agent.worktree ? `${project?.name} is not a git repository, so it works in the project's folder.` : undefined);
       if (trusted) await send('/api/agents/start', { agent: agent.id }).catch(failure => onNotStarted(agent, messageOf(failure)));
       onClose();
     });
@@ -107,7 +107,7 @@ export function NewAgentDialog({ accounts, projects, onClose, onProjectsChanged,
   }
 
   if (step === 'trust' && project) {
-    return <TrustDialog project={project} cancelLabel="Back" onClose={() => setStep('form')} onTrusted={() => { onProjectsChanged(); setStep('form'); }} />;
+    return <TrustDialog project={project} cancelLabel="Back" onClose={() => setStep('form')} onTrusted={now => { onTrusted(now); setStep('form'); }} />;
   }
 
   if (step === 'bypass') {
@@ -137,7 +137,7 @@ export function NewAgentDialog({ accounts, projects, onClose, onProjectsChanged,
         <Select label="Project" value={path} onChange={event => setPath(event.target.value)} options={usable.map(item => ({ value: item.path, label: item.trusted ? item.name : `${item.name} (not trusted)` }))} />
         {project && !trusted ? (
           <Banner tone="warn" title={`${project.name} is not trusted yet`} action={<Button variant="secondary" disabled={busy} onClick={() => setStep('trust')}>Trust it…</Button>}>
-            You can make the agent now, but it starts only in a trusted project.
+            You can make the agent now. It then works in the folder of the project, without a worktree, and it starts only when the project is trusted.
           </Banner>
         ) : null}
         <Select label="Account" value={accountId} onChange={event => setAccountId(event.target.value)} hint={account ? noTasksReason(account.provider) : undefined}>
@@ -147,8 +147,8 @@ export function NewAgentDialog({ accounts, projects, onClose, onProjectsChanged,
           })}
         </Select>
         <Checkbox
-          label="A worktree of its own" checked={worktree} onChange={event => setWorktree(event.target.checked)}
-          hint={worktree ? 'In a git repository it works on a branch of its own, so agents do not overwrite each other. Dependencies are installed there again.' : 'It works in the folder of the project, where other agents may write too.'}
+          label="A worktree of its own" checked={worktree && trusted} disabled={!trusted} onChange={event => setWorktree(event.target.checked)}
+          hint={!trusted ? 'Only in a trusted project.' : worktree ? 'In a git repository it works on a branch of its own, so agents do not overwrite each other. Dependencies are installed there again.' : 'It works in the folder of the project, where other agents may write too.'}
         />
         <Checkbox
           label="Leader" checked={leader && claude} disabled={!claude} onChange={event => setLeader(event.target.checked)}
@@ -168,6 +168,7 @@ export function RenameAgentDialog({ agent, onClose }: { agent: PublicAgent; onCl
   const [name, setName] = useState(agent.name);
   const { busy, error, run } = useRequest();
   const content = useRef<HTMLDivElement>(null);
+  useReturnFocus();
   useDialogFocus(content);
   return (
     <FormDialog
@@ -248,17 +249,21 @@ function AgentSelect({ project, value, onChange, disabled }: { project: string; 
   );
 }
 
+const newTask = 'new-task';
+
+/** What was written stays when the dialog is closed without a task, as a message does that was not sent. */
 export function NewTaskDialog({ projects, project, agent, onClose, onMade }: {
   projects: PublicProject[]; project?: string; agent?: string; onClose: () => void; onMade?: (task: AgentTask) => void;
 }): ReactNode {
-  const { send, agents } = useAgents();
+  const { send, agents, drafts } = useAgents();
+  const { title = '', text } = useDraft(newTask);
+  const [kept, setKept] = useState(!!(title || text));
   const [path, setPath] = useState(project ?? agents[0]?.project ?? projects[0]?.path ?? '');
   const [to, setTo] = useState(agent ?? '');
-  const [title, setTitle] = useState('');
-  const [text, setText] = useState('');
   const [tried, setTried] = useState(false);
   const { busy, error, run } = useRequest();
   const content = useRef<HTMLDivElement>(null);
+  useReturnFocus();
   useDialogFocus(content);
   const paths = [...new Set([...projects.map(item => item.path), ...(path ? [path] : [])])];
   const tooLong = text.trim() ? textProblem(text) : undefined;
@@ -271,6 +276,7 @@ export function NewTaskDialog({ projects, project, agent, onClose, onMade }: {
         void run(async () => {
           // The text is what the agent gets, so a task that is only a title sends the title.
           const answer = await send<TaskAnswer>('/api/tasks/add', { project: path, title: title.trim(), text: text.trim() || title.trim(), ...(to ? { agent: to } : {}) });
+          drafts.set(newTask);
           notify('Task made.');
           onMade?.(answer.task);
           onClose();
@@ -279,13 +285,20 @@ export function NewTaskDialog({ projects, project, agent, onClose, onMade }: {
     >
       <div className="app-stack" ref={content}>
         <Field
-          label="Title" autoFocus autoComplete="off" maxLength={limits.title} value={title} onChange={event => setTitle(event.target.value)} placeholder="Checkout page"
+          label="Title" autoFocus autoComplete="off" maxLength={limits.title} value={title} onChange={event => drafts.set(newTask, { title: event.target.value, text })} placeholder="Checkout page"
           error={tried && !title.trim() ? 'Give the task a title.' : undefined}
         />
         <Textarea
-          label="What the agent should do" rows={5} value={text} onChange={event => setText(event.target.value)} error={tooLong}
+          label="What the agent should do" rows={5} value={text} onChange={event => drafts.set(newTask, { title, text: event.target.value })} error={tooLong}
           hint="It gets this text as its message. Leave it empty when the title says it all."
         />
+        {/* After the fields: a dialog gives the focus to its first control, and Enter there must not empty the form. */}
+        {kept ? (
+          <div className="app-tags">
+            <span className="app-muted">This is what you began before.</span>
+            <Button size="sm" disabled={busy} onClick={() => { drafts.set(newTask); setKept(false); content.current?.querySelector('input')?.focus(); }}>Start empty</Button>
+          </div>
+        ) : null}
         <Select
           label="Project" value={path} onChange={event => { setPath(event.target.value); setTo(''); }}
           options={paths.map(item => ({ value: item, label: projectName(item, projects) }))}

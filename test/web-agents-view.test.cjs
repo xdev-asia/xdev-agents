@@ -43,6 +43,49 @@ describe('the list of agents', () => {
   });
 });
 
+describe('an agent that is idle and still needs the person', () => {
+  const blocked = (id, more = {}) => task(id, 'needs', { agent: 'ana', report: { kind: 'blocked', text: 'Which payment\nprovider?', at: now - 3 * minute }, ...more });
+  const failed = (id, more = {}) => task(id, 'needs', { agent: 'ana', report: { kind: 'last', text: 'Please run /login', at: now - 3 * minute }, ...more });
+  const shown = (state, tasks, more) => view.withAsks([agent('ana', state, more), agent('bob', 'idle')], tasks);
+
+  test('a report that it is blocked and a turn that failed put it in Needs you, and count in the title', () => {
+    for (const [tasks, text] of [[[blocked('Pay')], 'Which payment provider?'], [[failed('Login')], 'Please run /login']]) {
+      const agents = shown('idle', tasks);
+      assert.deepEqual(view.groupAgents(agents).map(group => [group.title, group.agents.map(item => item.name)]), [['Needs you', ['ana']], ['Idle', ['bob']]]);
+      assert.equal(view.pageTitle(agents), '(1) xDev Agents');
+      assert.deepEqual(view.needing(agents).map(item => item.name), ['ana']);
+      assert.equal(view.agentDetail(agents[0], tasks), text);
+      assert.deepEqual(view.stateLine(agents[0], now), { word: 'Needs you', time: '2 min' });
+    }
+  });
+
+  test('without a text of the task it shows the detail of the daemon, then the title', () => {
+    const bare = task('Login', 'needs', { agent: 'ana' }), done = task('Login', 'needs', { agent: 'ana', report: { kind: 'done', text: 'It is done.', at: now } });
+    assert.equal(view.agentDetail(shown('idle', [done], { status: { detail: 'Please run /login' } })[0], [done]), 'Please run /login');
+    assert.equal(view.agentDetail(shown('idle', [bare])[0], [bare]), '“Login” needs you');
+  });
+
+  test('what the daemon says of the state stays: a message still goes out at once, and it stops without a question', () => {
+    const [ana] = shown('idle', [blocked('Pay')]);
+    assert.equal(ana.status.state, 'idle');
+    assert.equal(view.agentState(ana), 'idle');
+    assert.equal(view.sendHint(ana), '');
+    assert.equal(view.stopQuestion(ana), undefined);
+  });
+
+  test('one that works, is stopped or at its limit stays in its group, and other columns change nothing', () => {
+    for (const state of ['working', 'stopped', 'limit']) assert.equal(view.needing(shown(state, [blocked('Pay')])).length, 0, state);
+    for (const column of ['todo', 'doing', 'check', 'done']) assert.equal(view.needing(shown('idle', [blocked('Pay', { column })])).length, 0, column);
+    const agents = [agent('ana', 'idle')];
+    assert.equal(view.withAsks(agents, []), agents, 'nothing is made anew without a reason');
+  });
+
+  test('a message goes to the task that asks', () => {
+    const tasks = [blocked('Pay', { changedAt: now - 9 * minute }), task('Other', 'check', { agent: 'ana', changedAt: now })];
+    assert.equal(view.messageTarget(view.withAsks([agent('ana', 'idle')], tasks)[0], tasks).id, 'Pay');
+  });
+});
+
 describe('times and states in words', () => {
   test('span: seconds under a minute, then minutes, hours and days', () => {
     assert.deepEqual([-5, 0, 900, 40_000, 59_999, 3 * minute, 130 * minute, 26 * 60 * minute].map(view.span), ['0 s', '0 s', '0 s', '40 s', '59 s', '3 min', '2 h 10 min', '1 d 2 h']);
@@ -89,6 +132,17 @@ describe('what an agent does or asks', () => {
     assert.equal(view.agentDetail(agent('a', 'working'), tasks.slice(0, 1)), 'Replied');
   });
 
+  test('an idle, stopped or unknown one shows what the daemon noted, where there is nothing better to say', () => {
+    const lost = 'The earlier conversation was not found, so a new one began.', ended = 'Claude Code ended with code 1.';
+    assert.equal(view.agentDetail(agent('a', 'idle', { status: { detail: lost } }), []), lost);
+    assert.equal(view.agentDetail(agent('a', 'unknown', { status: { detail: lost } }), []), lost);
+    assert.equal(view.agentDetail(agent('a', 'idle', { status: { detail: lost } }), [task('1', 'check', { agent: 'a' })]), '1 task to check');
+    assert.equal(view.agentDetail(agent('a', 'stopped', { status: { detail: ended } }), [task('1', 'todo', { agent: 'a' })]), ended, 'why it stopped comes first');
+    // The page of the agent shows it too; what is asked or done stands in the terminal there.
+    for (const state of ['idle', 'stopped', 'unknown', 'limit']) assert.equal(view.agentNote(agent('a', state, { status: { detail: ended } })), ended, state);
+    for (const state of ['needs', 'working']) assert.equal(view.agentNote(agent('a', state, { status: { detail: ended } })), '', state);
+  });
+
   test('one whose message did not arrive says that its next tasks wait for the person', () => {
     const lost = state => task('1', 'doing', { agent: 'a', messages: [{ id: 'm', text: 'x', at: now, state }] });
     for (const state of ['notDelivered', 'withheld']) assert.equal(view.agentDetail(agent('a', 'idle'), [lost(state), task('2', 'todo', { agent: 'a' })]), 'A message did not arrive: its tasks wait for you');
@@ -121,21 +175,44 @@ describe('the message field', () => {
       task('todo', 'todo', { agent: 'a', changedAt: now }), task('done', 'done', { agent: 'a', changedAt: now }), task('theirs', 'doing', { agent: 'b', changedAt: now })
     ];
     assert.equal(view.messageTarget(me, tasks).id, 'new');
-    assert.deepEqual(view.messageRequest(me, tasks, ' Use port 3000 \n'), { path: '/api/tasks/reply', body: { task: 'new', text: 'Use port 3000' } });
+    assert.deepEqual(view.messageRequest(me, view.messageTarget(me, tasks), ' Use port 3000 \n'), { path: '/api/tasks/reply', body: { task: 'new', text: 'Use port 3000' } });
   });
 
   test('without such a task it makes one whose title is the first line', () => {
     assert.equal(view.messageTarget(me, [task('todo', 'todo', { agent: 'a' })]), undefined);
-    assert.deepEqual(view.messageRequest(me, [], '\n  Fix the login\nIt fails on Safari.'), {
+    assert.deepEqual(view.messageRequest(me, undefined, '\n  Fix the login\nIt fails on Safari.'), {
       path: '/api/tasks/add', body: { project: '/home/me/shop', title: 'Fix the login', text: 'Fix the login\nIt fails on Safari.', agent: 'a' }
     });
   });
 
   test('a long first line is cut to the length of a title, between two characters', () => {
-    const { body } = view.messageRequest(me, [], 'x'.repeat(198) + '😀😀');
+    const { body } = view.messageRequest(me, undefined, 'x'.repeat(198) + '😀😀');
     assert.equal(body.title, 'x'.repeat(198) + '…');
     assert.ok(body.title.length <= 200);
     assert.equal(body.text.length, 202);
+  });
+
+  test('what was begun keeps its task when another one becomes the current one, and names both', () => {
+    const refund = task('Refund', 'check', { agent: 'a', changedAt: now - 9 }), glossary = task('Glossary', 'doing', { agent: 'a', changedAt: now });
+    const at = (draft, tasks) => view.draftTarget(draft, me, tasks);
+    assert.deepEqual(at({ text: '' }, [refund, glossary]), { target: glossary }, 'nothing is begun: the current one');
+    assert.deepEqual(at({ text: 'x', target: 'Refund' }, [refund]), { target: refund });
+    const kept = at({ text: 'x', target: 'Refund' }, [refund, glossary]);
+    assert.deepEqual([kept.target, kept.instead], [refund, glossary]);
+    assert.match(`${kept.title} ${kept.note}`, /reply is for “Refund”.*“Glossary”/);
+    // One that was begun as a new task stays one.
+    const fresh = at({ text: 'x', target: null }, [glossary]);
+    assert.deepEqual([fresh.target, fresh.instead], [undefined, glossary]);
+    assert.match(`${fresh.title} ${fresh.note}`, /new task.*“Glossary”/);
+    // Closed meanwhile: a reply opens it again. Gone, given back or with another agent: it has nowhere to go until the person says where.
+    assert.match(at({ text: 'x', target: 'Refund' }, [{ ...refund, column: 'done' }]).note, /closed.*opens it again/);
+    for (const tasks of [[], [{ ...refund, column: 'todo', agent: undefined }], [{ ...refund, agent: 'b' }]]) assert.equal(at({ text: 'x', target: 'Refund' }, tasks).lost, true);
+  });
+
+  test('only what was sent leaves the field', () => {
+    assert.equal(view.unsent('first', 'first'), '');
+    assert.equal(view.unsent('first. And the second', 'first'), '. And the second');
+    assert.equal(view.unsent('Changed first', 'first'), 'Changed first', 'edited meanwhile: nothing is lost');
   });
 
   test('a text that is empty or too long is refused with the reason', () => {
@@ -161,6 +238,29 @@ describe('the board', () => {
   test('To do is in the order the agents take it, Needs you by the longest wait, the others by the last change', () => {
     const columns = view.boardColumns(tasks, '/home/me/shop').map(column => column.tasks.map(item => item.id));
     assert.deepEqual(columns, [['t1', 't2'], ['d'], ['n1', 'n2'], ['c2', 'c1'], ['f']]);
+  });
+
+  test('a card shows a time only where it is known: a message on a task starts nothing again', () => {
+    const at = (item, me = agent('a', 'idle')) => view.taskSince({ agent: 'a', ...item }, me, [{ agent: 'a', ...item }]);
+    const delivered = [{ id: 'm', text: 'x', at: now - 9 * minute, state: 'delivered' }];
+    assert.equal(at(task('t', 'doing')), undefined, 'when it began is not known');
+    assert.equal(at(task('t', 'todo')), now - 10 * minute, 'since it was made');
+    assert.equal(at(task('t', 'check')), now - 5 * minute);
+    assert.equal(at(task('t', 'done')), now - 5 * minute);
+    assert.equal(at(task('t', 'needs', { report: { kind: 'blocked', text: '?', at: now - 7 * minute } })), now - 7 * minute);
+    assert.equal(at(task('t', 'needs', { messages: delivered }), agent('a', 'needs')), now - 2 * minute, 'since the agent asks');
+    assert.equal(at(task('t', 'needs')), undefined);
+  });
+
+  test('a question of the agent belongs to the task whose message came last', () => {
+    const sent = (minutes, state = 'delivered') => ({ id: `${minutes}`, text: 'x', at: now - minutes * minute, state });
+    const pay = task('Pay', 'needs', { agent: 'a', messages: [sent(30)], report: { kind: 'blocked', text: 'Which provider?', at: now - 20 * minute } });
+    const search = task('Search', 'needs', { agent: 'a', messages: [sent(40), sent(5)] });
+    const asking = agent('a', 'needs', { status: { detail: 'Allow "npm install"?' } });
+    assert.equal(view.asksOn(search, asking, [pay, search]), true);
+    assert.equal(view.asksOn(pay, asking, [pay, search]), false);
+    assert.equal(view.asksOn(pay, asking, [pay]), true, 'its own');
+    assert.equal(view.asksOn(search, agent('a', 'idle'), [pay, search]), false);
   });
 
   test('a task can go to the Claude agents of its project, and the others say why not', () => {
@@ -199,7 +299,11 @@ describe('messages and reports in words', () => {
 
   test('a waiting message of an agent on hold does not claim that it goes out by itself', () => {
     assert.match(view.messageWords('waiting', 'web').hint, /goes out when web is idle/);
-    assert.match(view.messageWords('waiting', 'web', { hold: 'typed' }).hint, /held back.*open web to see why/);
+    const hint = more => view.messageWords('waiting', 'web', { waits: view.waitingHint(agent('web', 'idle', more)) }).hint;
+    assert.match(hint({ hold: 'typed' }), /held back.*open web to see why/);
+    assert.match(hint({}), /goes out when web is idle/);
+    assert.match(view.waitingHint(agent('web', 'limit')), /limit.*in its terminal.*stop.*start/);
+    assert.match(view.waitingHint(agent('web', 'stopped', { accountName: undefined })), /cannot be started any more.*does not go out/);
   });
 
   test('the field says when a message goes out, except when that is now', () => {
@@ -207,9 +311,28 @@ describe('messages and reports in words', () => {
     for (const state of ['needs', 'limit', 'working', 'stopped', 'unknown']) assert.match(view.sendHint(agent('web', state)), /(?=.*web).*goes out/, state);
   });
 
-  test('a hold says why messages wait', () => {
-    assert.match(view.holdText('typed', 'web'), /Someone typed in the terminal of web/);
-    assert.match(view.holdText('left', 'web'), /input field of web/);
+  test('at a limit nothing goes out by itself: it says what ends that state', () => {
+    assert.doesNotMatch(view.sendHint(agent('web', 'limit')), /idle again/);
+    assert.match(view.sendHint(agent('web', 'limit')), /does not end by itself.*in its terminal.*stop web and start it/);
+  });
+
+  test('an agent whose account is gone takes no message, and says so in place of the field', () => {
+    assert.match(view.noMessagesReason(agent('web', 'stopped', { accountName: undefined })), /account of web was removed.*cannot be started/);
+    assert.equal(view.noMessagesReason(agent('web', 'stopped')), undefined);
+    assert.match(view.noMessagesReason(agent('web', 'unknown', { provider: 'codex' })), /Codex/);
+  });
+
+  test('a hold says that Send now sends what stands in the field, and that messages wait only when one does', () => {
+    assert.equal(view.holdNotice(agent('web', 'idle'), 1), undefined);
+    for (const hold of ['typed', 'left']) {
+      const held = view.holdNotice(agent('web', 'idle', { hold }), 1);
+      assert.equal(held.title, 'Messages wait');
+      assert.equal(held.release, true);
+      assert.match(held.text, /input field of web.*Send now sends .*stands there.*clear .*first/, hold);
+      assert.doesNotMatch(view.holdNotice(agent('web', 'idle', { hold }), 0).title, /Messages wait/);
+    }
+    assert.equal(view.holdNotice(agent('web', 'idle', { hold: 'typed' }), 0).release, false, 'the text of the person is theirs to send');
+    assert.equal(view.holdNotice(agent('web', 'idle', { hold: 'left' }), 0).release, true, 'a message of theirs stands there');
   });
 
   test('a report says what kind it is', () => {
@@ -236,6 +359,27 @@ describe('starting an agent', () => {
     assert.equal(view.projectName('/home/me/shop', projects), 'shop');
     assert.equal(view.projectName('C:\\work\\portal\\', projects), 'portal');
     assert.equal(view.projectName('/', []), '/');
+  });
+});
+
+describe('stopping an agent and what a start does', () => {
+  test('it is asked for every agent that runs and is not known to be idle', () => {
+    for (const state of ['working', 'needs', 'limit', 'unknown']) assert.ok(view.stopQuestion(agent('a', state)), state);
+    for (const state of ['idle', 'stopped']) assert.equal(view.stopQuestion(agent('a', state)), undefined, state);
+    assert.match(view.stopQuestion(agent('a', 'unknown', { provider: 'codex' })), /not known/);
+  });
+
+  test('a start goes on with the conversation only where the daemon does that', () => {
+    const worktree = { repo: '/r', path: '/w', branch: 'b', base: 'c' };
+    assert.match(view.startWords(agent('a', 'working')), /goes on with the same conversation/);
+    assert.match(view.startWords(agent('a', 'unknown', { provider: 'codex', worktree })), /goes on with the last conversation in its folder/);
+    assert.match(view.startWords(agent('a', 'unknown', { provider: 'codex' })), /begins a new conversation/);
+    assert.match(view.startWords(agent('a', 'unknown', { provider: 'gemini', worktree })), /begins a new conversation/);
+    assert.match(view.stopQuestion(agent('a', 'unknown', { provider: 'gemini' })), /begins a new conversation/);
+  });
+
+  test('names of agents: the first few and a number', () => {
+    assert.deepEqual([1, 2, 3, 4, 5, 9].map(number => view.someNames('abcdefghi'.slice(0, number).split(''))), ['a', 'a and b', 'a, b and c', 'a, b, c and d', 'a, b, c and 2 others', 'a, b, c and 6 others']);
   });
 });
 
@@ -292,7 +436,9 @@ describe('what the page knows, kept up to date', () => {
     let state = view.reduceAgents(start(), { type: 'loading' });
     assert.equal(state.status, 'ready');
     state = view.reduceAgents(state, { type: 'failed', message: 'No answer.' });
-    assert.deepEqual([state.status, state.agents.length], ['ready', 1]);
+    assert.deepEqual([state.status, state.agents.length, state.message], ['ready', 1, 'No answer.']);
+    assert.equal(view.reduceAgents(state, { type: 'loading' }).message, 'No answer.', 'the word about it stays until it is read');
+    assert.equal(view.reduceAgents(state, { type: 'loaded', agents: [], tasks: [] }).message, undefined);
     assert.deepEqual(view.reduceAgents(view.reduceAgents(view.noData, { type: 'loading' }), { type: 'failed', message: 'No answer.' }).status, 'error');
   });
 

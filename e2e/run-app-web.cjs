@@ -109,6 +109,24 @@ async function main() {
     await inColumn('Add a package', 'check');
     await until(() => state('ana') === 'idle', 'the end of the turn');
 
+    // A turn that ends with an error leaves an idle agent that needs the person: in the list, in the title and with the reason.
+    await click('All agents');
+    await newTask('lead', 'Sign in', 'FAIL at once.');
+    await inColumn('Sign in', 'needs');
+    assert.equal(state('lead'), 'idle');
+    await until(async () => /^\(1\)/.test(await run('document.title')), 'the failed turn in the title');
+    await run(`document.querySelector('#agents-tab-agents').click()`);
+    await shows(/Needs you[\s\S]*Please run \/login/);
+    await shot('app-failed-turn');
+    await run(`document.querySelector('#agents-tab-tasks').click()`);
+    await click('More for Sign in');
+    await click('Mark as done');
+    await inColumn('Sign in', 'done');
+    await until(async () => !/^\(/.test(await run('document.title')), 'nothing that waits any more');
+    await run(`document.querySelector('#agents-tab-agents').click()`);
+    await click('Open ana');
+    await until(async () => (await screen()).trim(), 'the terminal of ana');
+
     // Something that the person began to type holds a message back, until the person says so.
     await run(`document.querySelector('.xterm-helper-textarea').focus()`);
     await send('Input.insertText', { text: 'and ' });

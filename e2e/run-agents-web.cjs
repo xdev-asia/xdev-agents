@@ -1,6 +1,7 @@
 // The Agents page of the built page (dist/web) in a real browser, against the stand-in of test/agents-stand-in.cjs under the daemon's CSP:
 // every view at 360 and 1280 px in both themes without an error in the console or a page that is wider than the window, the same with the
-// longest names and texts, and a run with the keyboard only. The browser is that of browser.cjs.
+// longest names and texts, a run with the keyboard only, and what only a browser does with a terminal: a link of a program, the text for a
+// screen reader, and a stream that the CSP refuses. The browser is that of browser.cjs.
 //   node e2e/run-agents-web.cjs [--shots <folder>]
 const assert = require('node:assert/strict');
 const { mkdtempSync, rmSync } = require('node:fs');
@@ -19,7 +20,7 @@ async function main() {
     browser = await openBrowser(root, shotsFolder());
     const { problems, run, send, shot, shows } = browser;
     const resize = ([width, height]) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 700 });
-    const click = name => until(() => run(`(() => { const found = [...document.querySelectorAll('button, [role="tab"], [data-focus-key^="task:"]')].find(item => (item.getAttribute('aria-label') ?? item.textContent).replace(/\\s+/g, ' ').trim() === ${JSON.stringify(name)}); found?.click(); return !!found; })()`), `the control ${name}`);
+    const click = name => until(() => run(`(() => { const found = [...document.querySelectorAll('button, [role="tab"], [role="menuitem"], [data-focus-key^="task:"]')].find(item => (item.getAttribute('aria-label') ?? item.textContent).replace(/\\s+/g, ' ').trim() === ${JSON.stringify(name)}); found?.click(); return !!found; })()`), `the control ${name}`);
     const tab = name => run(`document.querySelector('#agents-tab-${name}').click()`);
     const noDialog = () => until(() => run(`!document.querySelector('[role="dialog"], [role="alertdialog"]')`), 'the dialog closed');
     /** Nothing is cut off at the side: not the page, and not what it scrolls in or shows above it. */
@@ -104,11 +105,97 @@ async function main() {
     // The page's name comes with how many agents need the person.
     await until(() => run(`(() => { const found = [...document.querySelectorAll('nav button')].find(item => /^Agents\\W*1 agent needs you/.test(item.textContent)); found?.click(); return !!found; })()`), 'Agents in the navigation, with what waits');
 
+    await terminals();
+    await waiting();
     await keyboard();
     await longest();
 
     assert.deepEqual(problems, [], 'errors in the console');
     console.log('The Agents page works in a browser.');
+
+    async function terminals() {
+      const rows = () => run(`document.querySelector('.xterm-rows')?.innerText ?? ''`);
+      daemon.state.screens['terminal-web'] = ['See \x1b]8;;https://example.invalid/other?a=1\x1b\\the documentation\x1b]8;;\x1b\\ and \x1b]8;;javascript:alert(1)\x1b\\this one\x1b]8;;\x1b\\.', '> '];
+      await resize(wide);
+      await click('Open web');
+      await until(async () => /the.documentation/.test(await rows()), 'the terminal of web');
+      await run(`window.opened = []; window.open = (...given) => { window.opened.push(given); return null; }; true`);
+      /** A click of the mouse on a column of the first row, as the person sees it. */
+      const press = async column => {
+        const [x, y] = await run(`(() => { const box = document.querySelector('.xterm-screen').getBoundingClientRect(), term = document.querySelector('.xterm-rows'); return [box.left + (${column} + 0.5) * box.width / ${daemon.terminals.find(item => item.id === 'terminal-web').cols}, box.top + term.firstElementChild.getBoundingClientRect().height / 2]; })()`);
+        for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+      };
+      await until(async () => { await press(8); return run(`!!document.querySelector('[role="dialog"], [role="alertdialog"]')`); }, 'the question before the link opens');
+      await shows(/https:\/\/example\.invalid\/other\?a=1/);
+      await shot('terminal-link');
+      assert.deepEqual(await run('window.opened'), [], 'nothing opens before the answer');
+      await click('Open address');
+      await noDialog();
+      assert.deepEqual(await run('window.opened'), [['https://example.invalid/other?a=1', '_blank', 'noopener,noreferrer']]);
+      await press(26);
+      assert.equal(await run(`!!document.querySelector('[role="dialog"], [role="alertdialog"]')`), false, 'no address of another kind');
+
+      // A screen reader gets the rows only with the switch.
+      await send('Accessibility.enable');
+      const read = async () => (await send('Accessibility.getFullAXTree')).nodes.filter(node => !node.ignored).map(node => node.name?.value ?? '').join('\n');
+      assert.doesNotMatch(await read(), /the documentation/);
+      await run(`document.querySelector('.app-term-bar [role="switch"]').click()`);
+      await until(async () => /the documentation/.test(await read()), 'the rows for a screen reader');
+      for (const size of [phone, wide]) { await resize(size); await fits('the bar of the terminal'); await shot(`terminal-reader-${size[0]}`); }
+      await run(`document.querySelector('.app-term-bar [role="switch"]').click()`);
+      await send('Accessibility.disable');
+      await click('All agents');
+
+      // The page was loaded before the daemon had a terminal host: its CSP does not name the port of the streams.
+      daemon.streamsOn(1);
+      const before = problems.length;
+      await click('Open web');
+      await shows(/This terminal is not connected/);
+      await shows(/loaded before the terminals were ready/);
+      await fits('a terminal that is not connected');
+      await shot('terminal-refused');
+      await until(() => problems.length > before, 'the word of the browser about it');
+      for (const problem of problems.splice(before)) assert.match(problem, /Content Security Policy|connect-src/);
+      daemon.streamsOn(undefined);
+      await click('Load the page again');
+      await until(() => run(`window.opened === undefined && [...document.querySelectorAll('button')].some(item => item.getAttribute('aria-label') === 'Open web')`), 'the page again, signed in');
+      await click('Open web');
+      await until(async () => /the.documentation/.test(await rows()), 'the terminal again');
+      await click('All agents');
+    }
+
+    /** What the page says when something waits for the person or could not be done. */
+    async function waiting() {
+      const fill = text => run(`(() => { const box = document.querySelector('.app-message textarea'); box.focus(); return document.activeElement === box; })()`).then(() => send('Input.insertText', { text }));
+      daemon.failTurn('agent-web', 'task-3', 'Please run /login');
+      await until(async () => await run('document.title') === '(2) xDev Agents', 'the failed turn in the title');
+      for (const size of [wide, phone]) { await resize(size); await fits('a failed turn'); await shot(`failed-turn-${size[0]}`); }
+      await click('Open docs');
+      await shows(/Replies on “Describe the refund process”/);
+      await fill('Support approves it.');
+      daemon.changeTask('task-7', {});
+      await shows(/This reply is for “Describe the refund process”/);
+      for (const size of [wide, phone]) { await resize(size); await run(`document.querySelector('.app-message').scrollIntoView()`); await fits('a reply for another task'); await shot(`reply-target-${size[0]}`); }
+      await click('Reply on that one instead');
+      await shows(/Replies on “Glossary”/);
+      await run(`(() => { const box = document.querySelector('.app-message textarea'); box.focus(); box.select(); })()`);
+      await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+      await until(() => run(`document.querySelector('.app-message textarea').value === ''`), 'the empty field');
+      await click('All agents');
+      daemon.refuse('/api/agents', 500, 'Internal error.');
+      daemon.drop();
+      await shows(/The agents could not be read again/);
+      await fits('a list that may be old');
+      await shot('old-list-360');
+      await click('Try again');
+      await until(() => run(`!/could not be read again/.test(document.body.innerText)`), 'the list of now');
+      problems.splice(0, problems.length, ...problems.filter(problem => !/500|WebSocket/.test(problem)));
+      const { agents, tasks } = sample();
+      daemon.changeAgent('agent-web', { status: agents.find(item => item.id === 'agent-web').status });
+      daemon.changeTask('task-3', { column: 'doing', report: undefined });
+      daemon.changeTask('task-6', { changedAt: tasks.find(item => item.id === 'task-6').changedAt });
+      await until(async () => await run('document.title') === '(1) xDev Agents', 'the title as before');
+    }
 
     /** What a person does without a mouse: make an agent, answer one, leave its terminal, and look after the tasks. */
     async function keyboard() {
@@ -183,6 +270,34 @@ async function main() {
       await reach('All agents', true).catch(async () => { await key('F6', 8); await reach('All agents', true); });
       await key('Enter');
       await isFocused('Open backend', 'the focus back in the list');
+
+      // A task that was begun is still there, and the focus is in it and not on the button that empties the form.
+      await reach('New task');
+      await key('Enter');
+      await isFocused('Title', 'the title');
+      await write('Cart');
+      await key('Escape');
+      await noDialog();
+      await isFocused('New task', 'the focus back on New task');
+      await key('Enter');
+      await shows(/This is what you began before/);
+      await isFocused('Title', 'the title of the draft');
+      assert.equal(await run('document.activeElement.value'), 'Cart');
+      await reach('Start empty');
+      await key('Enter');
+      await until(() => run(`document.activeElement.value === ''`), 'the empty title with the focus');
+      await key('Escape');
+      await noDialog();
+
+      // A dialog that begins in a field of its own gives the focus back too, also to a menu.
+      await reach('More for docs');
+      await key('Enter');
+      await until(() => run(`!!document.querySelector('[role="menu"]')`), 'the menu of docs');
+      await click('Rename…');
+      await isFocused('Name', 'the name');
+      await key('Escape');
+      await noDialog();
+      await isFocused('More for docs', 'the focus back on the menu of docs');
 
       // The tabs with the arrows; a task with Enter, its details closed with Escape; its menu; the board needs no dragging.
       await run(`document.querySelector('#agents-tab-agents').focus()`);

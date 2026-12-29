@@ -98,7 +98,7 @@ describe('the Agents page', () => {
     await dialog(/A worktree of its own/);
     page.type(field('Name'), 'fast');
     choose(field('Project'), '/home/me/code/tools');
-    await dialog(/tools is not trusted yet.*starts only in a trusted project/);
+    await dialog(/tools is not trusted yet.*starts only when the project is trusted/);
     assert.equal(field('Bypass permissions').disabled, true);
     page.click(page.button('Trust it…', page.dialog()));
     await dialog(/Trust tools\?.*hooks/);
@@ -112,6 +112,36 @@ describe('the Agents page', () => {
     page.click(page.button('Create bypass agent', page.dialog()));
     await closed();
     assert.equal(call('/api/agents/add')[0].bypass, true);
+  });
+
+  test('New agent: a worktree only in a trusted project; the choice comes back with the trust', async () => {
+    await open();
+    const begin = async name => {
+      page.click(page.button('New agent'));
+      await dialog(/A worktree of its own/);
+      page.type(field('Name'), name);
+      choose(field('Project'), '/home/me/code/tools');
+    };
+    await begin('plain');
+    const box = await until(() => field('A worktree of its own')?.disabled && field('A worktree of its own'), 'the choice that is not given');
+    assert.equal(box.checked, false);
+    assert.match(words(page.dialog()), /tools is not trusted yet.*in the folder of the project.*starts only .*trusted.*A worktree of its own ?Only in a trusted project\./);
+    page.click(page.button('Create agent', page.dialog()));
+    await closed();
+    assert.equal(call('/api/agents/add')[0].worktree, false);
+    await until(() => named('Open plain'), 'the agent, which was not refused');
+    assert.match(page.text(), /plain was made\./);
+    assert.doesNotMatch(page.text(), /not a git repository/);
+
+    await begin('careful');
+    page.click(await until(() => page.button('Trust it…', page.dialog()), 'the button'));
+    await dialog(/Trust tools\?/);
+    page.click(page.button('Trust project', page.dialog()));
+    await until(() => field('A worktree of its own') && !field('A worktree of its own').disabled, 'the choice');
+    assert.equal(field('A worktree of its own').checked, true, 'a worktree is the default again');
+    page.click(page.button('Create and start', page.dialog()));
+    await closed();
+    assert.equal(call('/api/agents/add')[1].worktree, true);
   });
 
   test('Start in a project that is not trusted asks for the trust first', async () => {
@@ -216,14 +246,291 @@ describe('the Agents page', () => {
     assert.deepEqual(call('/api/tasks/add')[1], { project: '/home/me/code/shop', title: 'Look at the cart', text: 'Look at the cart\nIt is slow.', agent: 'agent-web' });
   });
 
-  test('a hold says why messages wait, with Send now', async () => {
+  test('a hold says why messages wait and what Send now does; without a message it does not say that one waits', async () => {
     await open();
     page.click(await until(() => named('Open docs'), 'the button'));
-    await until(() => /Messages wait.*Someone typed in the terminal of docs/.test(page.text()), 'the reason');
+    await until(() => /Messages wait.*input field of docs.*Send now sends .*stands there.*clear .*first/.test(page.text()), 'the reason');
     assert.match(words(card(6)), /Waiting.*held back/);
     page.click(page.button('Send now'));
     await until(() => !/Messages wait/.test(page.text()), 'the hold gone');
     assert.deepEqual(call('/api/agents/send-now'), [{ agent: 'agent-docs' }]);
+
+    daemon.changeTask('task-6', { messages: [] });
+    daemon.changeAgent('agent-docs', { hold: 'typed' });
+    await until(() => /input field of docs/.test(page.text()), 'the hold');
+    assert.doesNotMatch(page.text(), /Messages wait/);
+    assert.equal(page.button('Send now'), undefined);
+  });
+
+  test('an idle agent whose turn failed or that is blocked is in Needs you, in the title, and shows the text', async () => {
+    await open();
+    await until(() => row('web'), 'the list');
+    const group = name => row(name).closest('section').dataset.state;
+    daemon.failTurn('agent-web', 'task-3', 'Please run /login');
+    await until(() => group('web') === 'needs', 'the failed one in Needs you');
+    assert.match(words(row('web')), /Needs you.*Please run \/login/);
+    await until(() => doc().title === '(2) xDev Agents', 'the title');
+    assert.equal(doc().querySelector('main [role="status"]').textContent, '2 agents need you');
+    daemon.block('agent-docs', 'task-6', 'Who approves a refund?');
+    await until(() => group('docs') === 'needs' && doc().title === '(3) xDev Agents', 'the blocked one too');
+    assert.match(words(row('docs')), /Needs you.*Who approves a refund\?/);
+    page.click(named('Open docs'));
+    await until(() => /Replies on “Describe the refund process”/.test(page.text()), 'the message goes to the task that asks');
+    // The answer is on its way: the card is in Doing, and nothing is asked any more.
+    daemon.changeTask('task-6', { column: 'doing' });
+    await until(() => doc().title === '(2) xDev Agents', 'the title after the answer');
+  });
+
+  test('what the daemon noted of an agent is in the list and on its page', async () => {
+    const lost = 'The earlier conversation was not found, so a new one began.';
+    await open(data => { const docs = data.agents.find(agent => agent.name === 'docs'); docs.status.detail = lost; delete docs.hold; data.tasks = []; });
+    await until(() => row('docs'), 'the list');
+    assert.ok(words(row('docs')).includes(lost));
+    page.click(named('Open docs'));
+    await until(() => page.text().includes(lost), 'the page of the agent');
+    page.click(page.button('All agents'));
+    page.click(await until(() => named('Open release'), 'the stopped one'));
+    await until(() => /Claude Code ended with code 1\..*tools is not trusted/.test(page.text()), 'why it stopped, and what a start needs');
+  });
+
+  test('a reply stays with the task it was begun for, says so when another one comes up, and can change', async () => {
+    await open(data => { delete data.agents.find(agent => agent.name === 'docs').hold; });
+    page.click(await until(() => named('Open docs'), 'the button'));
+    await until(() => /Replies on “Describe the refund process”/.test(page.text()), 'the current task');
+    const box = () => doc().querySelector('.app-message textarea');
+    page.type(box(), 'Support approves');
+    daemon.changeTask('task-7', {});
+    await until(() => /This reply is for “Describe the refund process”.*“Glossary”/.test(page.text()), 'the word about the other task');
+    page.type(box(), 'Support approves it.');
+    page.click(page.button('Send'));
+    await until(() => call('/api/tasks/reply').length === 1, 'the reply');
+    assert.deepEqual(call('/api/tasks/reply')[0], { task: 'task-6', text: 'Support approves it.' });
+
+    await until(() => box().value === '', 'the empty field');
+    page.type(box(), 'Sort them.');
+    daemon.changeTask('task-7', {});
+    await until(() => page.button('Reply on that one instead'), 'the choice');
+    page.click(page.button('Reply on that one instead'));
+    await until(() => /Replies on “Glossary”/.test(page.text()) && !/This reply is for/.test(page.text()), 'the other task');
+    page.click(page.button('Send'));
+    await until(() => call('/api/tasks/reply').length === 2, 'the second reply');
+    assert.deepEqual(call('/api/tasks/reply')[1], { task: 'task-7', text: 'Sort them.' });
+  });
+
+  test('a reply whose task is gone waits until the person says where it goes', async () => {
+    await open(data => { data.tasks = data.tasks.filter(task => task.id !== 'task-7'); });
+    page.click(await until(() => named('Open docs'), 'the button'));
+    page.type(await until(() => doc().querySelector('.app-message textarea'), 'the field'), 'Finance.');
+    daemon.state.tasks = daemon.state.tasks.filter(task => task.id !== 'task-6');
+    daemon.emit({ type: 'task.removed', task: 'task-6' });
+    await until(() => /cannot take it any more/.test(page.text()), 'the word about it');
+    page.click(page.button('Send'));
+    await until(() => /The message was not sent.*Choose/.test(page.text()), 'the refusal');
+    assert.equal(call('/api/tasks/add').length + call('/api/tasks/reply').length, 0);
+    page.click(page.button('Make a new task instead'));
+    await until(() => /Makes a new task/.test(page.text()), 'the choice');
+    page.click(page.button('Send'));
+    await until(() => call('/api/tasks/add').length === 1, 'the new task');
+  });
+
+  test('what is typed after Enter stays, for the same task', async () => {
+    await open(data => { data.tasks = []; delete data.agents.find(agent => agent.name === 'docs').hold; });
+    page.click(await until(() => named('Open docs'), 'the button'));
+    const box = await until(() => doc().querySelector('.app-message textarea'), 'the field');
+    const fetch = page.window.fetch;
+    let answer;
+    page.window.fetch = async (path, init) => { if (path === '/api/tasks/add') await new Promise(resolve => { answer = resolve; }); return fetch(path, init); };
+    page.type(box, 'First');
+    page.click(page.button('Send'));
+    await until(() => answer, 'the request');
+    page.type(box, 'First. And the second');
+    answer();
+    await until(() => box.value === '. And the second', 'what was not sent');
+    page.click(page.button('Send'));
+    await until(() => call('/api/tasks/reply').length === 1, 'the second message');
+    assert.deepEqual(call('/api/tasks/reply')[0], { task: daemon.state.tasks[0].id, text: '. And the second' });
+  });
+
+  test('for an agent that works on something else, what is typed after a new task is a task of its own', async () => {
+    await open(data => { data.tasks = []; });
+    page.click(await until(() => named('Open web'), 'the button'));
+    const box = await until(() => doc().querySelector('.app-message textarea'), 'the field');
+    for (const [index, text] of ['First', 'Second'].entries()) {
+      page.type(box, text);
+      page.click(page.button('Send'));
+      await until(() => call('/api/tasks/add').length === index + 1 && box.value === '', text);
+    }
+    assert.deepEqual(daemon.state.tasks.map(task => [task.title, task.column]), [['First', 'todo'], ['Second', 'todo']]);
+  });
+
+  test('New task keeps what was begun when it is closed, and can start empty', async () => {
+    await open();
+    await until(() => !page.button('New task').disabled, 'the agents');
+    page.click(page.button('New task'));
+    await dialog(/What the agent should do/);
+    page.type(field('Title'), 'Cart');
+    page.type(field('What the agent should do'), 'A long text');
+    page.dialog().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await closed();
+    page.click(page.button('New task'));
+    await dialog(/began before/);
+    assert.deepEqual([field('Title').value, field('What the agent should do').value], ['Cart', 'A long text']);
+    assert.equal(page.dialog().querySelector('button, input, textarea, select'), field('Title'), 'the first control gets the focus: Enter there must not empty the form');
+    page.click(page.button('Create task', page.dialog()));
+    await closed();
+    page.click(page.button('New task'));
+    await dialog(/What the agent should do/);
+    assert.equal(field('Title').value, '', 'a task that was made is no draft');
+    page.type(field('Title'), 'Other');
+    page.click(page.button('Cancel', page.dialog()));
+    await closed();
+    page.click(page.button('New task'));
+    await dialog(/began before/);
+    page.click(page.button('Start empty', page.dialog()));
+    await until(() => field('Title').value === '' && !/began before/.test(words(page.dialog())), 'the empty form');
+  });
+
+  test('a list that could not be read again says so, with Try again', async () => {
+    await open();
+    await until(() => row('docs'), 'the list');
+    daemon.refuse('/api/agents', 500, 'Internal error.');
+    daemon.state.agents = daemon.state.agents.filter(agent => agent.name !== 'docs');
+    daemon.drop();
+    await until(() => /The agents could not be read again.*Internal error\./.test(page.text()), 'the word about it');
+    assert.ok(row('docs'), 'the list that was there');
+    page.click(page.button('Try again'));
+    await until(() => !row('docs') && !/could not be read again/.test(page.text()), 'the list of now');
+  });
+
+  test('accounts or projects that do not load are said, and are not taken for none', async () => {
+    const data = Object.assign(sample(), { agents: [], tasks: [] });
+    daemon = await startStandIn(data);
+    daemon.refuse('/api/accounts', 500, 'Internal error.');
+    page = loadPage(daemon.url, daemon.port, { realSockets: true });
+    started.push({ daemon, page });
+    await until(() => /The accounts did not load.*Internal error\./.test(page.text()) && /No agents yet/.test(page.text()), 'the word about it');
+    assert.equal(page.button('Go to Accounts'), undefined, 'there are accounts');
+    assert.equal(page.button('New agent').disabled, true);
+    page.click(page.button('Try again'));
+    await until(() => page.button('Make an agent') && !page.button('New agent').disabled, 'the last step');
+    assert.doesNotMatch(page.text(), /did not load/);
+  });
+
+  test('New agent stays open when the projects cannot be read again after the trust', async () => {
+    await open();
+    page.click(page.button('New agent'));
+    await dialog(/A worktree of its own/);
+    page.type(field('Name'), 'fast');
+    choose(field('Project'), '/home/me/code/tools');
+    page.click(await until(() => page.button('Trust it…', page.dialog()), 'the button'));
+    await dialog(/Trust tools\?/);
+    daemon.refuse('/api/projects', 500, 'Internal error.');
+    page.click(page.button('Trust project', page.dialog()));
+    await until(() => field('Name')?.value === 'fast' && !field('Bypass permissions').disabled, 'the form, with the project trusted');
+    await until(() => /The projects could not be read again/.test(page.text()), 'the word about it');
+    assert.ok(field('Name'), 'still open');
+  });
+
+  test('Stop asks for a Codex agent and at a limit, and says by CLI what a start does', async () => {
+    await open(data => { data.agents.find(agent => agent.name === 'docs').status = { state: 'limit', since: Date.now(), detail: 'You have hit your limit' }; });
+    await until(() => row('tests'), 'the list');
+    await menu('tests', 'Stop');
+    await dialog(/Stop tests\?.*not known.*goes on with the last conversation in its folder/);
+    page.click(page.button('Cancel', page.dialog()));
+    await closed();
+    await menu('docs', 'Stop');
+    await dialog(/Stop docs\?.*limit.*goes on with the same conversation/);
+    page.click(page.button('Cancel', page.dialog()));
+    await closed();
+    assert.equal(call('/api/agents/stop').length, 0);
+    page.click(named('Open docs'));
+    await until(() => /does not end by itself/.test(page.text()), 'what ends the limit');
+    page.click(page.button('All agents'));
+    daemon.changeAgent('agent-tests', { worktree: undefined, terminal: undefined, status: { state: 'stopped', since: Date.now() } });
+    page.click(await until(() => named('Open tests'), 'the button'));
+    await until(() => /tests is stopped.*A start begins a new conversation/.test(page.text()), 'the stopped Codex agent');
+  });
+
+  test('the removal of an account or a project names the agents that cannot be started any more', async () => {
+    await open();
+    page.click(page.button('Accounts'));
+    page.click(await until(() => named('Remove Work'), 'the button'));
+    await dialog(/Remove Work\?.*backend, leader and release.*cannot be started any more/);
+    page.click(page.button('Remove account', page.dialog()));
+    await closed();
+    page.click(page.button('Projects'));
+    page.click(await until(() => named('Remove handbook'), 'the button'));
+    await dialog(/Remove handbook\?.*docs.*cannot be started again until/);
+    page.click(page.button('Cancel', page.dialog()));
+    await closed();
+    page.click([...doc().querySelectorAll('nav button')].find(button => /^Agents/.test(button.textContent)));
+    page.click(await until(() => named('Open backend'), 'the agent without an account'));
+    await until(() => /account was removed/.test(page.text()), 'why it takes no message');
+    assert.doesNotMatch(page.text(), /goes out when it was started/);
+    assert.equal(doc().querySelector('.app-message'), null);
+  });
+
+  test('a blocked card keeps its report and Reply while another task of its agent asks', async () => {
+    await open();
+    await tab('tasks');
+    const at = Date.now();
+    daemon.changeTask('task-4', { agent: 'agent-backend', column: 'needs', report: { kind: 'blocked', text: 'Which provider?', at: at - 20.5 * 60_000 }, messages: [{ id: 'old', text: 'x', at: at - 40 * 60_000, state: 'delivered' }] });
+    await until(() => column('needs').contains(card(4)), 'the blocked card');
+    assert.match(words(card(4)), /backend is blocked.*Which provider\?/);
+    assert.doesNotMatch(words(card(4)), /npm install/);
+    assert.ok(named('Reply on Error texts of the payment form'));
+    assert.match(words(card(2)), /npm install stripe/);
+    // A message on a task does not begin its time again.
+    daemon.changeTask('task-4', {});
+    assert.match(words(card(4)), /20 min/);
+    assert.doesNotMatch(words(card(3)), /\d (s|min)/, 'of a task in Doing the time is not known');
+  });
+
+  /** The page's own WebSocket, except that the streams of terminals do what `stream` says. */
+  const streams = stream => {
+    const Real = page.window.WebSocket;
+    page.window.WebSocket = class { static OPEN = 1; constructor(address, protocols) { return address.includes('/term/') ? stream(address) : new Real(address, protocols); } };
+    return () => { page.window.WebSocket = Real; };
+  };
+
+  test('a terminal that cannot be reached says so with a way on, also when the socket only fails or never answers', async () => {
+    await open();
+    await until(() => row('backend'), 'the list');
+    // What Chrome does with an address the CSP does not allow: an error, and no close.
+    let back = streams(() => { const socket = { readyState: 3, close() {} }; setTimeout(() => socket.onerror?.({})); return socket; });
+    page.click(named('Open backend'));
+    await until(() => /This terminal is not connected/.test(page.text()), 'the failed one');
+    back();
+    page.click(page.button('Reconnect'));
+    await until(() => /Do you want to proceed/.test(words(doc().querySelector('.xterm-rows') ?? doc().body)), 'the terminal');
+    assert.doesNotMatch(page.text(), /not connected/);
+
+    const { setTimeout: wait } = page.window;
+    page.window.setTimeout = (run, ms, ...rest) => wait(run, ms >= 5_000 ? 20 : ms, ...rest);
+    let closedSocket = false;
+    back = streams(() => ({ readyState: 0, close() { closedSocket = true; } }));
+    page.click(page.button('All agents'));
+    page.click(await until(() => named('Open web'), 'the button'));
+    await until(() => /This terminal is not connected/.test(page.text()), 'the silent one');
+    assert.equal(closedSocket, true);
+    back();
+    page.window.setTimeout = wait;
+  });
+
+  test('a switch gives the terminal to a screen reader, and is kept', async () => {
+    await open();
+    page.click(await until(() => named('Open backend'), 'the button'));
+    const reader = await until(() => doc().querySelector('.app-term-bar [role="switch"]'), 'the switch');
+    assert.equal(doc().querySelector('.xterm-accessibility'), null);
+    page.click(reader);
+    await until(() => doc().querySelector('.xterm-accessibility'), 'the text for a screen reader');
+    assert.equal(page.window.localStorage.getItem('xdev-agents.screen-reader'), 'on');
+    page.click(page.button('All agents'));
+    page.click(await until(() => named('Open web'), 'the button'));
+    await until(() => doc().querySelector('.xterm-accessibility'), 'the next terminal too');
+    page.click(doc().querySelector('.app-term-bar [role="switch"]'));
+    await until(() => !doc().querySelector('.xterm-accessibility'), 'off again');
+    assert.equal(page.window.localStorage.getItem('xdev-agents.screen-reader'), null);
   });
 
   test('an agent that lost its tools says that it has to be stopped and started once', async () => {

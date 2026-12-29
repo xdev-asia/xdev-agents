@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import { Banner, Button, DataTable, Dialog, EmptyState, Field, IconButton, PageHeader, StatusDot, Switch, Tag } from '@xdev-asia/ui';
 import { appName } from '../names';
+import { useAgents } from './agents-data';
+import { someNames } from './agents-view';
 import type { ProjectsAnswer, PublicProject } from './api-types';
 import { ConfirmDialog, Loaded, messageOf, notify, useApi, useLoad, type ConfirmRequest } from './common';
 
@@ -52,6 +54,7 @@ export function trustBody(project: PublicProject): ReactNode {
 
 export function ProjectsPage(): ReactNode {
   const api = useApi();
+  const { agents, status } = useAgents();
   const { state, reload } = useLoad(() => api.get<ProjectsAnswer>('/api/projects'), []);
   const [adding, setAdding] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
@@ -72,12 +75,17 @@ export function ProjectsPage(): ReactNode {
   }
 
   function askRemove(project: PublicProject): void {
+    const names = agents.filter(agent => agent.project === project.path).map(agent => agent.name);
+    const back = 'cannot be started again until you add the project and trust it again. What runs now goes on.';
     setConfirm({
       title: `Remove ${project.name}?`,
       body: (
-        <p>
-          {appName} forgets {project.name}. Its folder and files are not touched. The trust given to this folder is withdrawn too, so a project added again later starts untrusted; a parent folder trusted on its own stays trusted.
-        </p>
+        <>
+          <p>
+            {appName} forgets {project.name}. Its folder and files are not touched. The trust given to this folder is withdrawn too, so a project added again later starts untrusted; a parent folder trusted on its own stays trusted.
+          </p>
+          {names.length ? <p className="app-text">{`${someNames(names)} ${names.length === 1 ? 'works' : 'work'} in it and ${back}`}</p> : status === 'ready' ? null : <p>Agents that work in it {back}</p>}
+        </>
       ),
       confirmLabel: 'Remove project',
       danger: true,
