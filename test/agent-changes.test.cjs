@@ -2,7 +2,7 @@
 // as a whole or not at all.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } = require('node:fs');
+const { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, lstatSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { dirname, join } = require('node:path');
 const { test, describe, before, after } = require('node:test');
@@ -64,7 +64,7 @@ async function shop(options = {}) {
 }
 
 before(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-changes-')));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-changes-')));
   // Settings that a person may have, and that change what git writes or how it merges.
   writeFileSync(join(root, 'gitconfig'), `[user]
 \tname = T
@@ -400,6 +400,18 @@ describe('the merge', () => {
     }
     rmSync(join(project, 'notes'));
     assert.ok('merged' in await merge());
+  });
+
+  test('a link of the person that git ignores, where the agent has a folder, is never replaced either', { skip: windows && 'a link needs a right there' }, async () => {
+    const { merge, look, project, write, commit } = await shop();
+    write('cache/list.txt', 'of the agent\n');
+    commit();
+    mkdirSync(join(project, '..', 'elsewhere'));
+    symlinkSync(join(project, '..', 'elsewhere'), join(project, 'cache'));
+    appendFileSync(join(project, '.git', 'info', 'exclude'), 'cache\n');
+    assert.match((await look()).noMerge?.text ?? 'it can be merged', /in no commit: cache\/list\.txt/);
+    await assert.rejects(merge(), refused(409, /in no commit: cache\/list\.txt/));
+    assert.ok(lstatSync(join(project, 'cache')).isSymbolicLink());
   });
 
   test('a file in place of a folder, and a folder in place of a file, are merged', async () => {

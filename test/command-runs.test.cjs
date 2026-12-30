@@ -46,7 +46,7 @@ function place(options = {}) {
 const stays = (file, more = '') => `${more}require('fs').writeFileSync(${JSON.stringify(file)}, String(process.pid)); setInterval(() => {}, 1000);`;
 const pidIn = file => until(() => existsSync(file) && Number(readFileSync(file, 'utf8')), `a program that writes ${file}`);
 
-before(() => { root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-runs-'))); });
+before(() => { root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-runs-'))); });
 afterEach(async () => { await Promise.all(open.map(runs => runs.dispose())); open = []; });
 after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
@@ -272,9 +272,11 @@ describe('what is kept', () => {
   test('a command that writes without end leaves the daemon time for the rest', { skip: windows }, async () => {
     const w = place({ outputLength: 10_000 }), going = w.start(['yes']);
     await until(() => w.runs.output(one, 'checks')[0]?.text, 'the output');
-    let late = 0;
-    for (let n = 0, last = performance.now(); n < 40; n++) { await wait(5); const now = performance.now(); late = Math.max(late, now - last - 5); last = now; }
-    assert.ok(late < 150, `${late} ms late`);
+    // Its share of a processor, and not how late a timer is: that also tells how busy the computer is with other things.
+    const before = process.cpuUsage(), from = performance.now();
+    await wait(600);
+    const { user, system } = process.cpuUsage(before), share = (user + system) / 1_000 / (performance.now() - from);
+    assert.ok(share < 0.6, `busy for ${Math.round(share * 100)} % of the time`);
     await w.runs.stop(one);
     assert.equal((await going).state, 'stopped');
   });

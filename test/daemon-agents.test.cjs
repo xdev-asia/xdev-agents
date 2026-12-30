@@ -949,7 +949,7 @@ describe('with the real terminal host', { skip }, () => {
       await d.agents.start({ agent: id });
       const first = await run(1), [flag, sessionId] = session(first.args);
       assert.equal(flag, '--session-id');
-      assert.equal(first.cwd, realpathSync(cwd));
+      assert.equal(first.cwd, realpathSync.native(cwd));
 
       await d.agents.stop({ agent: id });
       await d.agents.start({ agent: id });

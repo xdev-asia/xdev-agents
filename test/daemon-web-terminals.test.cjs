@@ -34,7 +34,7 @@ describe('the Terminals page', { skip }, () => {
   before(async () => {
     data = mkdtempSync(join(tmpdir(), 'xdev-page-terminals-'));
     bin = mkdtempSync(join(tmpdir(), 'xdev-page-bin-'));
-    work = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-page-work-')));
+    work = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-page-work-')));
     mkdirSync(join(work, 'one'));
     mkdirSync(join(work, 'two'));
     await new DaemonSettings({ dataFolder: data }).set('claudeExecutable', fakeCli(bin, 'claude'));

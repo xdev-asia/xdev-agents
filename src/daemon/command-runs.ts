@@ -9,6 +9,7 @@ import type { Readable } from 'node:stream';
 import { variables } from '../names';
 import { terminalProfileEnv, terminalProviders, type TerminalProvider } from '../terminal-profiles';
 import { AgentsError, limits, type CommandRun, type RunCommand, type RunKind, type RunOutput } from './agent-types';
+import { endTree } from './end-program';
 import { repositoryVariables } from './git';
 import { writePrivateFile } from './private-file';
 import { terminalEnvironment } from './pty-protocol';
@@ -400,10 +401,7 @@ export class CommandRuns {
   /** Asks the programs of a group to end, makes them, and waits until they are gone. */
   private async endGroup(pid: number): Promise<void> {
     if (windows) {
-      await new Promise<void>(done => {
-        const kill = spawn('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
-        kill.on('error', () => done()).on('exit', () => done());
-      });
+      await endTree(pid);
       return;
     }
     const gone = async (ms: number) => {
@@ -481,6 +479,6 @@ function follow(stream: Readable, read: (piece: string) => void): void {
       much = 0;
       stream.resume();
     }, 50).unref();
-    if (much > 1024 * 1024) stream.pause();
+    if (much > 256 * 1024) stream.pause();
   });
 }

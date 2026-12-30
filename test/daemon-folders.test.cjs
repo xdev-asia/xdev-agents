@@ -13,7 +13,7 @@ const refused = (status, message) => error => error instanceof ProjectsError && 
 describe('the folders of this computer', () => {
   let home;
   before(() => {
-    home = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-folders-')));
+    home = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-folders-')));
     for (const name of ['shop/.git', 'part 10', 'part 9', 'Docs', '.hidden', 'Giỏ hàng', 'tree']) mkdirSync(join(home, name), { recursive: true });
     writeFileSync(join(home, 'file.txt'), '');
     writeFileSync(join(home, 'tree', '.git'), 'gitdir: elsewhere');

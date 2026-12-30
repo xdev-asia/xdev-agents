@@ -17,7 +17,7 @@ const until = async (done, what) => { for (const end = Date.now() + 5_000; !done
 let root, home, data;
 
 before(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-sign-ins-')));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-sign-ins-')));
   home = join(root, 'home');
   mkdirSync(home);
   Object.assign(process.env, { HOME: home, USERPROFILE: home, ANTHROPIC_API_KEY: 'of the person' });

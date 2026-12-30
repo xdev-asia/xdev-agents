@@ -12,7 +12,7 @@ const { SharedMemory } = require('../dist/daemon/shared-memory.js');
 const windows = process.platform === 'win32';
 const start = Date.UTC(2026, 11, 29, 8);
 let root, count = 0;
-before(() => { root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-memory-'))); });
+before(() => { root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-memory-'))); });
 after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 
 const agent = (name, more = {}) => ({ id: `id-${name}`, name, account: 'claude:work', project: more.project ?? '/work/shop', folder: '/x', leader: false, bypass: false, createdAt: 1, terminal: 't', ...more });

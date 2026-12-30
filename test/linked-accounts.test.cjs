@@ -14,7 +14,7 @@ const savedHome = process.env[homeVariable];
 let root, home, data, claude, profiles;
 
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-linked-')));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-linked-')));
   home = join(root, 'home');
   data = join(root, 'data');
   claude = join(home, '.claude');

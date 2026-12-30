@@ -39,7 +39,7 @@ describe('the agents in a daemon', { skip, timeout: 120_000 }, () => {
   const give = (name, title, by = { kind: 'person' }) => parts().tasks.add({ project, title, text: 'As it says.', agent: parts().agents.all().find(item => item.name === name).id }, by).task.id;
 
   before(async () => {
-    root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-wired-')));
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-wired-')));
     [data, project, keys] = [join(root, 'data'), join(root, 'shop'), join(root, 'keys.jsonl')];
     for (const folder of [data, project]) mkdirSync(folder);
     git(project, 'init', '-q');
@@ -234,6 +234,8 @@ describe('the agents in a daemon', { skip, timeout: 120_000 }, () => {
       await parts().agents.stop({ agent: api.id });
       await parts().agents.start({ agent: api.id });
       await idle('mem-api');
+      // The hook that tells and the one that says that it is idle run side by side.
+      if (more) await until(() => told(api).length > before, 'the start text after the stop');
       assert.equal(told(api).length, before + more);
       if (more) assert.match(told(api).at(-1).told, /- memory:tests-need-redis \(new\)/);
     }
@@ -241,6 +243,7 @@ describe('the agents in a daemon', { skip, timeout: 120_000 }, () => {
     await idle('mem-out');
     const nothing = give('mem-out', 'RECALL port redis');
     await until(() => task(nothing).column === 'check', () => `the task of the third\n${show()}`);
+    assert.equal(told(api).length, 2, 'also a while after its last start');
     assert.deepEqual([told(out).length, log().filter(entry => entry.tool === 'xdev_search').at(-1).isError], [0, true]);
     for (const { id } of [web, api, out]) await parts().agents.remove({ agent: id });
     assert.equal(existsSync(join(data, 'state', 'agent-memory', `${web.id}.json`)), false);

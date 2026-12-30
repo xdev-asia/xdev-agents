@@ -15,7 +15,7 @@ describe('the page in jsdom', () => {
   const saved = Object.fromEntries(['PATH', 'HOME', 'USERPROFILE'].map(name => [name, process.env[name]]));
   before(async () => {
     data = mkdtempSync(join(tmpdir(), 'xdev-page-'));
-    folder = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-page-project-')));
+    folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-page-project-')));
     mkdirSync(join(folder, 'app'));
     // The daemon asks the CLI of an account whether it is signed in: no program and no sign-in of this computer may be found.
     for (const name of Object.keys(saved)) process.env[name] = folder;

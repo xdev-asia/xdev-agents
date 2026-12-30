@@ -29,7 +29,12 @@ describe('the Agents page', () => {
     return text && (text.control ?? doc().getElementById(text.htmlFor) ?? text.querySelector('input, select, textarea'));
   };
   const choose = (select, value) => { select.value = value; select.dispatchEvent(new page.window.Event('change', { bubbles: true })); };
-  const tab = async name => { page.click(doc().querySelector(`#agents-tab-${name}`)); await until(() => doc().querySelector(`#agents-panel-${name}`), `the tab ${name}`); };
+  const tab = async name => {
+    page.click(doc().querySelector(`#agents-tab-${name}`));
+    // The tasks come with an answer of their own.
+    const loaded = () => name !== 'tasks' || !daemon.state.tasks.length || doc().querySelector('[data-focus-key^="task:"]');
+    await until(() => doc().querySelector(`#agents-panel-${name}`) && loaded(), `the tab ${name}`);
+  };
   const menu = async (owner, item) => {
     page.click(named(`More for ${owner}`));
     const entry = await until(() => [...doc().querySelectorAll('[role^="menuitem"]')].find(element => words(element).trim() === item), `${item} in the menu`);
@@ -532,9 +537,9 @@ describe('the Agents page', () => {
     assert.match(words(row('docs')), /Stop and start once/);
     page.click(named('Open docs'));
     await until(() => /Stop docs and start it once/.test(page.text()), 'the reason');
-    page.click(page.button('Stop'));
+    page.click(await until(() => page.button('Stop'), 'Stop'));
     await until(() => /docs is stopped/.test(page.text()), 'the stopped agent');
-    page.click(page.button('Start docs'));
+    page.click(await until(() => page.button('Start docs'), 'Start docs'));
     await until(() => /The terminal of docs/.test(words(doc().querySelector('.xterm-rows') ?? doc().body)), 'the terminal again');
     assert.doesNotMatch(page.text(), /start it once/);
   });

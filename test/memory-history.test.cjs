@@ -22,7 +22,7 @@ const objects = folder => execFileSync('git', ['-C', folder, 'cat-file', '--batc
 
 describe('the history of the memories', () => {
   before(() => {
-    root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-history-')));
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-history-')));
     // What a person can have set for their own work.
     writeFileSync(join(root, 'ignore'), '*.md\n');
     writeFileSync(join(root, 'gitconfig'), `[commit]\n\tgpgSign = true\n[gpg]\n\tprogram = /no/such/program\n[core]\n\tautocrlf = true\n\tsafecrlf = true\n\texcludesFile = ${join(root, 'ignore').replaceAll('\\', '/')}\n[init]\n\tdefaultBranch = trunk\n[log]\n\tshowRoot = false\n\tfollow = true\n`);

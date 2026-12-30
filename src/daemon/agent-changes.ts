@@ -5,9 +5,9 @@
  *
  * The checks of the project run in the worktree. What they say counts for one commit, and only when nothing else happened there meanwhile.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, type Stats } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, rm, stat, utimes } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { isTrusted } from './accounts';
 import {
   AgentsError, limits, type Agent, type AgentChanges, type AgentChecks, type AgentsApi, type AgentState, type AgentWorktree, type ChangedFile, type ChangesApi,
@@ -293,12 +293,19 @@ export class WorktreeChanges implements ChangesApi {
   private async inTheWay({ own, project, base }: Work): Promise<string | undefined> {
     const [added, unknown, gone] = await Promise.all(([['A', base], ['A', project.head], ['D', project.head]] as const).map(async ([kind, from]) =>
       names(await this.run(project.top, ['diff', '--name-only', '--no-renames', `--diff-filter=${kind}`, '-z', from, own.head, '--']))));
-    const isNew = new Set(unknown);
+    const isNew = new Set(unknown), folders = new Map<string, Promise<boolean>>();
+    const there = (path: string, wanted: (found: Stats) => boolean) => lstat(join(project.top, path)).then(wanted, (error: NodeJS.ErrnoException) => error.code !== 'ENOENT');
+    /** A file or a link of the person where the merge needs a folder. Windows says of a path below a file only that there is none. */
+    const blocked = async (path: string): Promise<boolean> => {
+      const folder = dirname(path);
+      if (folder === '.') return false;
+      if (!folders.has(folder)) folders.set(folder, there(folder, found => !found.isDirectory()).then(async no => no || blocked(folder)));
+      return folders.get(folder)!;
+    };
     for (const path of added.filter(name => isNew.has(name))) {
-      const there = await lstat(join(project.top, path)).then(() => true, (error: NodeJS.ErrnoException) => error.code !== 'ENOENT');
       // What is there may be what the merge takes away: a file in place of a folder, the other way round, or the same name in small letters.
       const same = (old: string, name = path.toLowerCase()) => old === name || old.startsWith(`${name}/`) || name.startsWith(`${old}/`);
-      if (there && !gone.some(old => same(old.toLowerCase()))) return path;
+      if ((await there(path, () => true) || await blocked(path)) && !gone.some(old => same(old.toLowerCase()))) return path;
     }
     return undefined;
   }

@@ -93,6 +93,11 @@ describe('the Changes pane', () => {
   let daemon, page;
   const started = [];
   const doc = () => page.window.document;
+  /** While the list is read the button takes no click. */
+  const refresh = async () => page.click(await until(() => {
+    const button = page.button('Refresh');
+    return button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && button.getAttribute('aria-busy') !== 'true' && button;
+  }, 'Refresh, not busy'));
   const words = element => element.textContent.replace(/\s+/g, ' ');
   const tab = name => doc().querySelector(`#agent-pane-tab-${name}`);
   const pane = () => doc().querySelector('#agent-pane-panel-changes');
@@ -204,7 +209,7 @@ describe('the Changes pane', () => {
     own.files[1].text = '@@ -0,0 +1 @@\n+other';
     daemon.changeAgent('agent-web', idle);
     await until(() => looks() === 2 && /other/.test(words(file('cards.ts').closest('li'))), 'the list and the open file, read again');
-    page.click(page.button('Refresh'));
+    await refresh();
     await until(() => looks() === 3, 'Refresh');
     page.click(tab('terminal'));
     await until(() => pane().hidden, 'the terminal');
@@ -216,7 +221,7 @@ describe('the Changes pane', () => {
     // The answer to the first of two looks comes after the one to the second.
     const real = page.window.fetch, held = [];
     page.window.fetch = (path, init) => { const answer = real(path, init); return path === '/api/agents/changes' && !held.length ? new Promise(done => held.push(() => done(answer))) : answer; };
-    page.click(page.button('Refresh'));
+    await refresh();
     await until(() => looks() === 5, 'the look that waits');
     own.files = own.files.slice(0, 2);
     // A turn that is over before the page drew it once.
@@ -231,7 +236,7 @@ describe('the Changes pane', () => {
   test('a look that fails keeps the list and says so', async () => {
     await open('docs');
     daemon.refuse('/api/agents/changes', 504, 'git did not answer in time.');
-    page.click(page.button('Refresh'));
+    await refresh();
     await until(() => /The changes could not be read again.*What is shown may be old\. git did not answer in time\./.test(words(pane())), 'the reason');
     assert.ok(file('refunds.md'));
     page.click(page.button('Try again'));
@@ -252,7 +257,7 @@ describe('the Changes pane', () => {
     assert.deepEqual(calls('/api/agents/merge'), [{ agent: 'agent-docs', tip: '2'.repeat(40), into: 'main' }], 'not into another branch than the one of the question');
     assert.match(page.text(), /Merged into main\..*3333333333.*not pushed/);
     assert.equal(page.button('Merge into main'), undefined);
-    assert.equal(words(tab('changes')), 'Changes');
+    await until(() => words(tab('changes')) === 'Changes', 'a tab without a number');
   });
 
   test('a merge of what is not the newest is refused in the question, and the list is read again', async () => {
@@ -305,7 +310,7 @@ describe('the Changes pane', () => {
     await until(() => calls('/api/tasks/reply').length === 1, 'the message');
     assert.match(calls('/api/tasks/reply')[0].text, /xdev\/agent\/docs cannot be merged into main.*\n- docs\/index\.md\nMerge main into your branch/);
     await until(() => /docs was asked to resolve it/.test(words(pane())), 'the word about it');
-    page.click(page.button('Refresh'));
+    await refresh();
     await until(() => page.button('Merge into main'), 'another try');
   });
 

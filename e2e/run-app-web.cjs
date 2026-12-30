@@ -13,7 +13,7 @@ const { startDaemon } = require('../dist/daemon/main.js');
 const { findPtyHost, processAlive } = require('../dist/daemon/pty-client.js');
 
 async function main() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-app-web-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-app-web-')));
   const data = join(root, 'data'), project = join(root, 'shop'), cli = join(root, 'claude'), keys = join(root, 'keys.jsonl');
   for (const folder of [data, project]) mkdirSync(folder);
   const git = (...args) => execFileSync('git', ['-C', project, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args]);

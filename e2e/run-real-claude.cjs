@@ -11,7 +11,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 
 const claude = execFileSync('sh', ['-c', 'command -v claude'], { encoding: 'utf8' }).trim();
-const root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-real-claude-'))), home = join(root, 'home');
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-real-claude-'))), home = join(root, 'home');
 mkdirSync(home);
 process.env.HOME = home;
 

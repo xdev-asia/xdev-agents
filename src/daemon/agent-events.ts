@@ -4,7 +4,7 @@
  * their start when it follows an agent, and from where it was from then on.
  */
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, mkdirSync, openSync, readSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { basename, join } from 'node:path';
 import { maxEventLine, nextObserved, observedOf, parseAgentEvent, tracked, type HookEvent, type Tracked } from './agent-state';
 import type { AgentEvents, Observed } from './agent-types';
@@ -291,6 +291,9 @@ export class AgentEventFiles implements AgentEvents {
       }
     }
     watched.blindSince = blind ? watched.blindSince ?? this.now() : undefined;
+    // Both were deleted: the next file can get the number of one of them, and is read from its start. In this order, or one that a hook puts aside
+    // right now would be missed in both places.
+    if (read.size && !existsSync(file) && !existsSync(`${file}.old`)) read.clear();
     return events;
   }
 

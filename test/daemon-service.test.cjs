@@ -22,7 +22,7 @@ const notWindows = { skip: process.platform === 'win32' && 'a unit takes no path
  * `starts` stands for systemd starting the unit: by default a daemon runs in this process then. `active` and `mainPid` are what systemd says of the unit.
  */
 function computer(extra = {}) {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-service-')));
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-service-')));
   const pc = {
     home, calls: [], envs: [], linger: true, enabled: false, manager: true, systemd: true, fail: undefined, active: 'inactive', mainPid: 0, daemons: [],
     starts(unit) { pc.daemons.push(startDaemon({ data: unit.data, port: 0, log: () => {}, ptyHost: false })); pc.active = 'active'; },

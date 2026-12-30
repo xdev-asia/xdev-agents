@@ -31,7 +31,7 @@ function repository(name) {
 }
 
 before(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-worktrees-')));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-worktrees-')));
   data = join(root, 'data');
   writeFileSync(join(root, 'gitconfig'), '[user]\n\tname = T\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n');
   Object.assign(process.env, { GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' });

@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { terminalLaunch } from '../terminal-launch';
 import { findTerminalExecutable, terminalProfileId, type TerminalProfile } from '../terminal-profiles';
 import type { DaemonAccounts } from './accounts';
+import { endProgram } from './end-program';
 import { terminalEnvironment } from './pty-protocol';
 import { executableKey, type DaemonSettings } from './settings';
 
@@ -24,8 +25,10 @@ export function askClaude(settings: Pick<DaemonSettings, 'get'>, look: DaemonAcc
     const { shellPath, shellArgs, env } = terminalLaunch({ profile, action: 'open', platform: process.platform, systemRoot: process.env.SystemRoot, cli, args: ['auth', 'status'] });
     return new Promise(done => {
       const child = execFile(shellPath, shellArgs, {
-        cwd: profile.folder, env: terminalEnvironment(process.env, env, process.platform), timeout: ms, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, windowsHide: true, encoding: 'utf8'
+        cwd: profile.folder, env: terminalEnvironment(process.env, env, process.platform), maxBuffer: 64 * 1024, windowsHide: true, encoding: 'utf8'
       }, (error, stdout) => {
+        clearTimeout(late);
+        signal.removeEventListener('abort', end);
         // It ends with code 1 when the account is not signed in, and says so in the same way.
         if (error && typeof error.code !== 'number') { done(undefined); return; }
         try {
@@ -34,8 +37,10 @@ export function askClaude(settings: Pick<DaemonSettings, 'get'>, look: DaemonAcc
         } catch { done(undefined); }
       });
       child.stdin?.on('error', () => undefined).end();
-      // Not the option `signal` of Node.js: that answers before the program has ended.
-      signal.addEventListener('abort', () => child.kill('SIGKILL'));
+      // Not the options `timeout` and `signal` of Node.js: on Windows the first ends only the shell of a `.cmd`, and the second answers before the
+      // program has ended.
+      const end = () => endProgram(child), late = setTimeout(end, ms);
+      signal.addEventListener('abort', end);
     });
   };
 }

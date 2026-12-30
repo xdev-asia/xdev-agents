@@ -10,7 +10,7 @@ const { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-work-web-'))), home = join(root, 'home');
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-work-web-'))), home = join(root, 'home');
 mkdirSync(join(home, '.claude'), { recursive: true });
 process.env.HOME = home;
 writeFileSync(join(home, '.gitconfig'), '[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n');

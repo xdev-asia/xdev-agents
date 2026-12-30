@@ -164,7 +164,7 @@ describe('the commands of a project on the page', () => {
     page.click(page.button('Cancel', question));
     await closed();
     page.click(page.button('Set checks…', checks()));
-    await dialog(/Commands of handbook/);
+    await dialog(/Commands of handbook.*Set-up.*Checks/);
     page.type(field('Checks'), 'npm test');
     page.click(page.button('Save', page.dialog()));
     await until(() => page.button('Run checks', checks()), 'Run checks');
@@ -214,7 +214,7 @@ describe('the commands of a project on the page', () => {
     page.click(page.button('Run checks', checks()));
     await until(() => page.button('Stop checks', checks()), 'they run');
     page.click(page.button('Set checks…', checks()));
-    await dialog(/Commands of handbook/);
+    await dialog(/Commands of handbook.*Set-up.*Checks/);
     page.type(field('Checks'), '');
     page.click(page.button('Save', page.dialog()));
     await closed();
@@ -226,12 +226,12 @@ describe('the commands of a project on the page', () => {
   test('checks: a set-up that is saved beside them is in the menu at once', async () => {
     await look(data => { set(data, 'docs', stopped); });
     page.click(page.button('Set checks…', checks()));
-    await dialog(/Commands of handbook/);
+    await dialog(/Commands of handbook.*Set-up.*Checks/);
     page.type(field('Set-up'), 'npm ci');
     page.click(page.button('Save', page.dialog()));
     await closed();
-    await new Promise(done => setTimeout(done, 200));
-    assert.ok((await items('docs')).map(words).includes('Run set-up again…'));
+    page.click(named('More for docs'));
+    await until(() => [...doc().querySelectorAll('[role^="menuitem"]')].map(words).includes('Run set-up again…'), 'the set-up in the menu');
   });
 
   test('checks: one fails; the agent is asked to repair it with the end of the output, and a merge asks once more', async () => {

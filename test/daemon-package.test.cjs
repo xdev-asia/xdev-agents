@@ -56,7 +56,7 @@ async function signIn(port, key) {
 describe('the xdev-agents package', () => {
   let folder, packed;
   before(async () => {
-    folder = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-package-')));
+    folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-package-')));
     packed = await buildPackage({ out: join(folder, 'package') });
   });
   after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));

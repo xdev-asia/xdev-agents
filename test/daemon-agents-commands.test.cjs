@@ -37,7 +37,7 @@ describe('the commands of a project in a daemon', { skip, timeout: 90_000 }, () 
   const work = (folder, name) => { writeFileSync(join(folder, name), 'x\n'); git(folder, 'add', '.'); git(folder, 'commit', '-qm', name); };
 
   before(async () => {
-    root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-commands-')));
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-commands-')));
     [data, project, keys] = [place('data'), place('shop'), place('keys.jsonl')];
     for (const folder of [data, project]) mkdirSync(folder);
     git(project, 'init', '-q');
