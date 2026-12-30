@@ -19,4 +19,5 @@
 - The terminals can be read by a screen reader; the switch is in the bar of the terminal.
 - Leader: a Claude Code agent that may give tasks to the other agents of its project, answer them and close the tasks it gave, with tools of the app.
 - An account can use a sign-in of this computer, such as `~/.claude`. The folder is used in place and stays when the account is removed.
+- Packages for Linux, Windows and macOS (Intel and Apple) are made by the CI, with their SHA-256 sums in a release.
 - The desktop app for Linux, Windows and macOS: the page in a window of its own. It finds the daemon or starts it, needs no Node.js on the computer, and the daemon with its terminals goes on when the window closes.

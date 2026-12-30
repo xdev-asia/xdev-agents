@@ -46,4 +46,14 @@ On a computer that several people use: the agents reach the tools of the app on 
 | `npm run test:web` | The page in a Chrome or Chromium |
 | `npm run desktop` | The desktop app from the repository, after `npm ci` in `desktop/` |
 
+## Releases
+
+`.github/workflows/ci.yml` tests every pull request on Linux, Windows and macOS. After a push to `main` it also makes the packages: AppImage and deb, the installer of Windows, a dmg for each kind of Mac, and the npm package for a server. They are under **Artifacts** of the run for 14 days.
+
+1. Give `package.json` the new version (`npm version <version> --no-git-tag-version`), and rename **Unreleased** in `CHANGELOG.md` to `## <version>`.
+2. When that is on `main`: `git tag v<version>` and `git push origin v<version>`.
+3. The CI makes a draft of the release with the packages and their SHA-256 sums. Look at it on GitHub and press **Publish release**; before that only people who can write to the repository see it.
+
+A tag that does not fit the version or has no text in the changelog stops at the first step. The packages are not signed with a key.
+
 License: Apache-2.0.
