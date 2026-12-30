@@ -110,7 +110,8 @@ describe('the program of the hooks', () => {
       child.on('error', reject).on('exit', resolve);
       child.stdin.end(JSON.stringify(input('Stop', { last_assistant_message: `${index} ${'y'.repeat(5_000)}` })));
     })));
-    const all = [...lines(`${file}.old`), ...lines()];
+    // Hooks that all had the file open before it was put aside leave no new one: their lines are in the old one.
+    const all = [...lines(`${file}.old`), ...(existsSync(file) ? lines() : [])];
     assert.equal(all.length, kept + 30, 'nothing is lost and no line is broken');
     assert.equal(new Set(all.slice(kept).map(({ last }) => last.split(' ')[0])).size, 30);
     assert.ok(statSync(file, { throwIfNoEntry: false }) === undefined || statSync(file).size < 200_000, 'the file began again');
