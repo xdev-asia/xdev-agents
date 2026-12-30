@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test, describe, before, after } = require('node:test');
@@ -15,11 +15,12 @@ const { LoopbackTools } = require('../dist/daemon/agent-tools.js');
 const { createDaemonServer } = require('../dist/daemon/http.js');
 const { Sessions } = require('../dist/daemon/auth.js');
 const { gitBash } = require('../dist/git-bash.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const media = join(__dirname, '..', 'media'), windows = process.platform === 'win32';
 let root;
 before(() => { root = mkdtempSync(join(tmpdir(), 'xdev-agent-memory-')); });
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+after(() => removeFolder(root));
 
 describe('the settings of an agent that takes part', () => {
   const settings = memory => agentSettings({ platform: process.platform, bash: windows ? gitBash(process.env) : undefined, ...(memory ? { memory } : {}) });

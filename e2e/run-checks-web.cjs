@@ -7,6 +7,7 @@ const { execFileSync } = require('node:child_process');
 const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const removeFolder = require('../test/remove-folder.cjs');
 
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-checks-web-'))), home = join(root, 'home');
 mkdirSync(join(home, '.claude'), { recursive: true });
@@ -262,7 +263,7 @@ wait(() => { if (fs.existsSync('bug.txt')) { console.log('not ok 61 - the total 
       try { process.kill(host.pid); } catch { /* gone */ }
       await until(() => !processAlive(host.pid), 'the end of the pty host');
     }
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeFolder(root);
   }
 }
 

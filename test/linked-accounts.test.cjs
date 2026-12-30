@@ -8,6 +8,7 @@ const { test, describe, beforeEach, afterEach } = require('node:test');
 const { AccountsError, DaemonAccounts } = require('../dist/daemon/accounts.js');
 const { DaemonSettings } = require('../dist/daemon/settings.js');
 const { TerminalProfiles, terminalArguments, terminalProfileEnv } = require('../dist/terminal-profiles.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const homeVariable = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
 const savedHome = process.env[homeVariable];
@@ -27,7 +28,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   if (savedHome === undefined) delete process.env[homeVariable]; else process.env[homeVariable] = savedHome;
-  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  removeFolder(root);
 });
 
 /** Every file of a folder with its content and its time. */

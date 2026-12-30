@@ -4,12 +4,13 @@
 // screen reader, and a terminal host that is away. The browser is that of browser.cjs.
 //   node e2e/run-agents-web.cjs [--shots <folder>]
 const assert = require('node:assert/strict');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { mkdtempSync } = require('node:fs');
 const { createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { openBrowser, shotsFolder, until } = require('./browser.cjs');
 const { sample, startStandIn } = require('../test/agents-stand-in.cjs');
+const removeFolder = require('../test/remove-folder.cjs');
 
 const wide = [1280, 800], phone = [360, 780];
 
@@ -347,7 +348,7 @@ async function main() {
   } finally {
     await browser?.close();
     await daemon.stop();
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    removeFolder(root);
   }
 }
 

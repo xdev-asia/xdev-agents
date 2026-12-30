@@ -8,6 +8,7 @@ const { test, describe, before, after } = require('node:test');
 const { git: runner, GitFailure } = require('../dist/daemon/git.js');
 const { MemoryHistory } = require('../dist/daemon/memory-history.js');
 const { writeMemory } = require('../dist/daemon/memory-file.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const saved = { ...process.env };
 let root, count = 0;
@@ -30,7 +31,7 @@ describe('the history of the memories', () => {
   });
   after(() => {
     for (const name of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM']) if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
-    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    removeFolder(root);
   });
 
   test('has each text once, the newest first, also with the settings of the person', async () => {

@@ -8,6 +8,7 @@ const { runCli } = require('../dist/daemon/cli.js');
 const { defaultDataFolder } = require('../dist/daemon/paths.js');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { findPtyHost, processAlive } = require('../dist/daemon/pty-client.js');
+const removeFolder = require('./remove-folder.cjs');
 
 // `xdev-agents` start, stop, open, status; the data folder.
 
@@ -98,7 +99,7 @@ describe('xdev-agents commands', () => {
       assert.match(none.stdout, /No pty host is running/);
     } finally {
       await runCli(['stop', '--terminals', '--data', data], io()).catch(() => undefined);
-      rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      removeFolder(data);
     }
   });
 
@@ -236,7 +237,7 @@ describe('xdev-agents commands', () => {
         assert.equal(findPtyHost(data), undefined, `none came later (${out.stdout})`);
       } finally {
         await runCli(['stop', '--terminals', '--data', data], io()).catch(() => undefined);
-        rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+        removeFolder(data);
       }
     }
   });
@@ -354,7 +355,7 @@ describe('xdev-agents commands', () => {
     } finally {
       await runCli(['stop', '--data', data], io()).catch(() => undefined);
       await runCli(['stop', '--terminals', '--data', data], io()).catch(() => undefined);
-      rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      removeFolder(data);
     }
   });
 });

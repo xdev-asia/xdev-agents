@@ -6,6 +6,7 @@ const { dirname, join } = require('node:path');
 const { test, describe, beforeEach, afterEach } = require('node:test');
 const { AgentEventFiles } = require('../dist/daemon/agent-events.js');
 const { recordedLines, runHook } = require('./agent-hook-lines.cjs');
+const removeFolder = require('./remove-folder.cjs');
 
 const agent = 'c0ffee00-0000-4000-8000-000000000001';
 
@@ -23,7 +24,7 @@ describe('the event files', () => {
     now = 5_000_000; events = []; states = []; logged = [];
     files = make();
   });
-  afterEach(() => { files.dispose(); rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  afterEach(() => { files.dispose(); removeFolder(data); });
 
   const line = (event, more = {}) => `${JSON.stringify({ at: now, event, session: 's1', ...more })}\n`;
   const append = text => { mkdirSync(dirname(files.file(agent)), { recursive: true }); appendFileSync(files.file(agent), text); };

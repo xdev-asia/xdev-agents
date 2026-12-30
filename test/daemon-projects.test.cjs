@@ -7,6 +7,7 @@ const { request } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join, sep } = require('node:path');
 const { test, describe } = require('node:test');
+const removeFolder = require('./remove-folder.cjs');
 
 const { startDaemon } = require('../dist/daemon/main.js');
 const { proof, token } = require('../dist/daemon/auth.js');
@@ -55,7 +56,7 @@ function shell(port, secret) {
 }
 
 const folder = () => mkdtempSync(join(tmpdir(), 'xdev-daemon-projects-'));
-const remove = path => { try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* left in the temporary folder */ } };
+const remove = path => { try { removeFolder(path); } catch { /* left in the temporary folder */ } };
 
 /** A daemon without a pty host (the projects need none), a data folder, and a work folder. */
 async function start() {

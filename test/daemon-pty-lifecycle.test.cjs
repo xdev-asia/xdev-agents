@@ -5,11 +5,12 @@
 const assert = require('node:assert/strict');
 const { execFileSync, spawn, spawnSync } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
-const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { WebSocketServer } = require('ws');
+const removeFolder = require('./remove-folder.cjs');
 
 const harness = require(join(__dirname, '..', 'e2e', 'pty-harness.cjs'));
 const { waitUntil, client, protocol, cli, dist, daemonPort } = harness;
@@ -31,7 +32,7 @@ function dataFolder() {
 /** Best effort: on Windows a CLI that is still ending keeps its folder (node-pty's kill can take up to 5 s). */
 function remove(folder) {
   try {
-    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    removeFolder(folder);
   } catch {
     // Left in the temporary folder.
   }

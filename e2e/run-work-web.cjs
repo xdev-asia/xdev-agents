@@ -6,9 +6,10 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
+const { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const removeFolder = require('../test/remove-folder.cjs');
 
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-work-web-'))), home = join(root, 'home');
 mkdirSync(join(home, '.claude'), { recursive: true });
@@ -302,7 +303,7 @@ async function main() {
       try { process.kill(host.pid); } catch { /* gone */ }
       await until(() => !processAlive(host.pid), 'the end of the pty host');
     }
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeFolder(root);
   }
 }
 

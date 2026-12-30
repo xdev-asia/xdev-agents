@@ -11,6 +11,7 @@ const { AgentsError, limits } = require('../dist/daemon/agent-types.js');
 const { CommandRuns } = require('../dist/daemon/command-runs.js');
 const { DaemonProjects } = require('../dist/daemon/projects.js');
 const { GitWorktrees } = require('../dist/daemon/worktrees.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const windows = process.platform === 'win32';
 const saved = { ...process.env };
@@ -94,7 +95,7 @@ before(() => {
 after(() => {
   for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
   Object.assign(process.env, saved);
-  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  removeFolder(root);
 });
 
 describe('the changes', () => {

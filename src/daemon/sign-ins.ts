@@ -39,7 +39,7 @@ export function askClaude(settings: Pick<DaemonSettings, 'get'>, look: DaemonAcc
       child.stdin?.on('error', () => undefined).end();
       // Not the options `timeout` and `signal` of Node.js: on Windows the first ends only the shell of a `.cmd`, and the second answers before the
       // program has ended.
-      const end = () => endProgram(child), late = setTimeout(end, ms);
+      const end = () => void endProgram(child), late = setTimeout(end, ms);
       signal.addEventListener('abort', end);
     });
   };

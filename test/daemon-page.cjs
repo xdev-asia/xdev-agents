@@ -1,11 +1,12 @@
 // A daemon with a signed-in page for the tests of what the page and the daemon say to each other on /ws.
-const { mkdtempSync, mkdirSync, readFileSync, rmSync } = require('node:fs');
+const { mkdtempSync, mkdirSync, readFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { WebSocket } = require('ws');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { proof, token } = require('../dist/daemon/auth.js');
 const { protocols } = require('../dist/names.js');
+const removeFolder = require('./remove-folder.cjs');
 
 async function post(port, path, body, headers = {}) {
   const response = await fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
@@ -77,7 +78,7 @@ async function open(t, options = {}) {
   t.after(async () => {
     closePages();
     await daemon.stop();
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeFolder(root);
   });
   return { root, data, daemon, ...client, lines };
 }

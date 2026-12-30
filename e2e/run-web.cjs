@@ -3,7 +3,7 @@
 // shows its screen over the WebSocket of the pty host and takes keys, both themes paint, and no page is wider than a phone. The browser
 // is that of browser.cjs; the daemon has a data folder of its own.
 const assert = require('node:assert/strict');
-const { mkdirSync, mkdtempSync, readFileSync, rmSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, readFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { openBrowser, shotsFolder, until } = require('./browser.cjs');
@@ -11,6 +11,7 @@ const { codeFor } = require('./web-harness.cjs');
 const { cliOptions } = require('./pty-harness.cjs');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { findPtyHost, processAlive } = require('../dist/daemon/pty-client.js');
+const removeFolder = require('../test/remove-folder.cjs');
 
 async function main() {
   const root = mkdtempSync(join(tmpdir(), 'xdev-web-'));
@@ -92,7 +93,7 @@ async function main() {
       try { process.kill(host.pid); } catch { /* gone */ }
       await until(() => !processAlive(host.pid), 'the end of the pty host');
     }
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeFolder(root);
   }
 }
 

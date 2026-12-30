@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { builtinModules } = require('node:module');
-const { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } = require('node:fs');
+const { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync } = require('node:fs');
 const { request } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -12,6 +12,7 @@ const { test, describe, before, after } = require('node:test');
 const { buildPackage, npmPack } = require('../scripts/pack-npm.cjs');
 const { proof, token } = require('../dist/daemon/auth.js');
 const { settingSchemas } = require('../dist/daemon/settings.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const run = promisify(execFile);
 const root = join(__dirname, '..');
@@ -59,7 +60,7 @@ describe('the xdev-agents package', () => {
     folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-package-')));
     packed = await buildPackage({ out: join(folder, 'package') });
   });
-  after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  after(() => removeFolder(folder));
 
   test('its package.json names the package, the command, and the one dependency', () => {
     const manifest = JSON.parse(readFileSync(join(packed, 'package.json'), 'utf8'));

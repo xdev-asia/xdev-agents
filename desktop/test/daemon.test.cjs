@@ -4,6 +4,7 @@ const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } = require('no
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
+const removeFolder = require('../../test/remove-folder.cjs');
 const { Daemon, olderThan } = require('./load.cjs')('daemon');
 
 const built = join(__dirname, '..', 'build', 'runtime');
@@ -57,7 +58,7 @@ test('it starts from the runtime in the data folder, gives a code, goes on witho
   } finally {
     await daemon.stop(true).catch(() => undefined);
     for (const pid of pids) if (alive(pid)) process.kill(pid);
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    removeFolder(root);
   }
 });
 
@@ -79,7 +80,7 @@ test('old runtimes go when nothing runs from them', { skip, timeout: 60_000 }, a
   } finally {
     await daemon.stop(true).catch(() => undefined);
     if (pid && alive(pid)) process.kill(pid);
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    removeFolder(root);
   }
 });
 

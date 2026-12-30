@@ -9,6 +9,7 @@ const { DaemonAccounts } = require('../dist/daemon/accounts.js');
 const { DaemonSettings } = require('../dist/daemon/settings.js');
 const { askClaude, SignIns } = require('../dist/daemon/sign-ins.js');
 const { terminalProfileId } = require('../dist/terminal-profiles.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const windows = process.platform === 'win32';
 const saved = Object.fromEntries(['HOME', 'USERPROFILE', 'ANTHROPIC_API_KEY'].map(name => [name, process.env[name]]));
@@ -24,16 +25,16 @@ before(() => {
 });
 after(() => {
   for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  removeFolder(root);
 });
 let count = 0;
 beforeEach(() => { data = join(root, `data-${++count}`); mkdirSync(data); });
 
-/** A program in place of the CLI that runs `body` with what it was started with. */
+/** A program in place of the CLI that runs `body` with what it was started with. It is a shell that waits for the real one, as many are. */
 function program(body) {
   const script = join(data, 'cli.cjs'), file = join(data, windows ? 'claude.cmd' : 'claude');
   writeFileSync(script, `const { appendFileSync, existsSync, writeFileSync } = require('node:fs'), { join } = require('node:path'), home = process.env.CLAUDE_CONFIG_DIR, args = process.argv.slice(2);\n${body}`);
-  writeFileSync(file, windows ? `@"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+  writeFileSync(file, windows ? `@"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\n"${process.execPath}" "${script}" "$@"\n`);
   chmodSync(file, 0o755);
   return file;
 }
@@ -67,10 +68,11 @@ describe('the question to the CLI', () => {
   });
 
   test('is ended after its time, and when nobody waits for it any more', { timeout: 30_000 }, async () => {
-    const begun = Date.now();
-    assert.equal(await asked('setInterval(() => {}, 1000);', { ms: 300 }), undefined);
+    // What the shell started may outlive it, and holds its output then: the answer does not wait for that.
+    const begun = Date.now(), stays = 'setTimeout(() => {}, 8_000);';
+    assert.equal(await asked(stays, { ms: 300 }), undefined);
     data = join(root, `data-${++count}`); mkdirSync(data);
-    assert.equal(await asked('setInterval(() => {}, 1000);', { change: (_profile, stop) => { setTimeout(() => stop.abort(), 200); } }), undefined);
+    assert.equal(await asked(stays, { change: (_profile, stop) => { setTimeout(() => stop.abort(), 200); } }), undefined);
     assert.ok(Date.now() - begun < 4_000);
   });
 

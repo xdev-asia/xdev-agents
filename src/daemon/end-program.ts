@@ -8,8 +8,13 @@ export function endTree(pid: number): Promise<void> {
   });
 }
 
-/** Ends a program that has no group of its own, at once. */
-export function endProgram(child: ChildProcess): void {
-  if (process.platform === 'win32' && child.pid !== undefined && child.exitCode === null) void endTree(child.pid);
-  else child.kill('SIGKILL');
+/**
+ * Ends a program that has no group of its own, at once. What it started can outlive it (a shell that waits for the real program; on Windows also
+ * one that began in this moment) and holds its output then. Nobody reads that any more: open, it would keep `close` from ever being told.
+ */
+export async function endProgram(child: ChildProcess): Promise<void> {
+  if (process.platform === 'win32' && child.pid !== undefined && child.exitCode === null) await endTree(child.pid);
+  child.kill('SIGKILL');
+  child.stdout?.destroy();
+  child.stderr?.destroy();
 }

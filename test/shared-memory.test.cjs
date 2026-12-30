@@ -2,18 +2,19 @@
 // what is on the disk after it. The numbers are those of docs/specs/2026-12-29-knowledge-srs.md.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } = require('node:fs');
+const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, sep } = require('node:path');
 const { test, describe, before, after } = require('node:test');
 const { git: runner } = require('../dist/daemon/git.js');
 const { SharedMemory } = require('../dist/daemon/shared-memory.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const windows = process.platform === 'win32';
 const start = Date.UTC(2026, 11, 29, 8);
 let root, count = 0;
 before(() => { root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-memory-'))); });
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+after(() => removeFolder(root));
 
 const agent = (name, more = {}) => ({ id: `id-${name}`, name, account: 'claude:work', project: more.project ?? '/work/shop', folder: '/x', leader: false, bypass: false, createdAt: 1, terminal: 't', ...more });
 

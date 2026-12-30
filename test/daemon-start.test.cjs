@@ -12,6 +12,7 @@ const { DaemonRuns, startDaemon } = require('../dist/daemon/main.js');
 const { proof, token } = require('../dist/daemon/auth.js');
 const { findPtyHost } = require('../dist/daemon/pty-client.js');
 const { ptyLibrary } = require('../e2e/pty-harness.cjs');
+const removeFolder = require('./remove-folder.cjs');
 
 // The start logic of `xdev-agents`, moved out of cli.ts so the desktop app can call it without the CLI
 //.
@@ -105,7 +106,7 @@ describe('ensureDaemon', () => {
       // Whatever the stop missed (a failed assertion above, a pty host that started late) is ended here, so nothing outlives the test.
       const late = findPtyHost(data);
       for (const pid of [...started, ...(late ? [late.pid] : [])]) if (alive(pid)) try { process.kill(pid); } catch { /* gone */ }
-      rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      removeFolder(data);
     }
   });
 
@@ -200,7 +201,7 @@ describe('one daemon for a data folder', () => {
   /** A data folder with this lock. `start` gives the error of a daemon that starts there, or undefined for one that ran; it is stopped again. */
   function folder(t, lock) {
     const data = mkdtempSync(join(tmpdir(), 'xdev-lock-')), path = join(data, 'daemon.lock');
-    t.after(() => rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+    t.after(() => removeFolder(data));
     writeFileSync(path, lock);
     return {
       path, text: () => readFileSync(path, 'utf8'), files: () => readdirSync(data).filter(name => name.startsWith('daemon.lock')),

@@ -1,12 +1,13 @@
 // The daemon on a server reached through an SSH tunnel: the mode of the
 // data folder , the fixed port of the terminal streams, `terminalPort`, and what /local/status says.
 const assert = require('node:assert/strict');
-const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } = require('node:fs');
 const { request } = require('node:http');
 const { createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { describe, test } = require('node:test');
+const removeFolder = require('./remove-folder.cjs');
 
 const harness = require(join(__dirname, '..', 'e2e', 'pty-harness.cjs'));
 const { runCli } = require('../dist/daemon/cli.js');
@@ -24,7 +25,7 @@ async function withFolder(run) {
   try {
     return await run(folder);
   } finally {
-    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    removeFolder(folder);
   }
 }
 

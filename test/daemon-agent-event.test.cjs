@@ -1,12 +1,13 @@
 // media/agent-event.cjs, the program the hooks of an agent run: one line for each event, and never a word or an error to Claude Code.
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test, describe, beforeEach, afterEach } = require('node:test');
 const { promptHash } = require('../dist/daemon/agent-prompt.js');
 const { program, recorded, runHook } = require('./agent-hook-lines.cjs');
+const removeFolder = require('./remove-folder.cjs');
 
 const session = '00000000-0000-4000-8000-000000000001';
 const input = (event, more = {}) => ({ session_id: session, cwd: '/work/shop', hook_event_name: event, ...more });
@@ -14,7 +15,7 @@ const input = (event, more = {}) => ({ session_id: session, cwd: '/work/shop', h
 describe('the program of the hooks', () => {
   let folder, file;
   beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'xdev-agent-event-')); file = join(folder, 'agent one.jsonl'); });
-  afterEach(() => rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  afterEach(() => removeFolder(folder));
   const lines = (path = file) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
   const quiet = result => assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', '']);
   const write = (event, more) => { quiet(runHook(input(event, more), file)); return lines().at(-1); };

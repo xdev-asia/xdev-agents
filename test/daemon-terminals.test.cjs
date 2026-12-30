@@ -3,12 +3,13 @@
 // forwards the pty host's events to the page over /ws, and keeps the terminal records.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } = require('node:fs');
 const { request } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test, describe } = require('node:test');
 const { WebSocket } = require('ws');
+const removeFolder = require('./remove-folder.cjs');
 
 const harness = require(join(__dirname, '..', 'e2e', 'pty-harness.cjs'));
 const { waitUntil, client } = harness;
@@ -83,7 +84,7 @@ function folder() {
 
 /** Best effort: on Windows a CLI that is still ending keeps its folder (node-pty's kill can take up to 5 s). */
 function remove(path) {
-  try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* left in the temporary folder */ }
+  try { removeFolder(path); } catch { /* left in the temporary folder */ }
 }
 
 /** Only this user may read the file: one explicit full-control entry for the user on Windows (by SID or name), 0600 elsewhere. */

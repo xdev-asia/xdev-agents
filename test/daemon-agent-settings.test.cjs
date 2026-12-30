@@ -8,6 +8,7 @@ const { test, describe, before, after } = require('node:test');
 const { agentEnvironment, agentSettings, writeAgentSettings } = require('../dist/daemon/agent-settings.js');
 const { gitBash } = require('../dist/git-bash.js');
 const { program } = require('./agent-hook-lines.cjs');
+const removeFolder = require('./remove-folder.cjs');
 
 const media = dirname(program);
 const windows = process.platform === 'win32';
@@ -46,7 +47,7 @@ describe('the settings', () => {
 describe('the file for --settings', () => {
   let data;
   before(() => { data = mkdtempSync(join(tmpdir(), 'xdev-agent-settings-')); });
-  after(() => rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  after(() => removeFolder(data));
 
   test('has the status line of the quota only for an agent that holds a slot', () => {
     const plain = writeAgentSettings({ dataFolder: data, mediaFolder: media, quota: false });
@@ -78,7 +79,7 @@ describe('the command of a hook', () => {
     copyFileSync(program, join(folder, 'agent-event.cjs'));
     file = join(folder, 'agent.jsonl');
   });
-  after(() => rmSync(dirname(folder), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  after(() => removeFolder(dirname(folder)));
 
   const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const bash = gitBash(process.env);

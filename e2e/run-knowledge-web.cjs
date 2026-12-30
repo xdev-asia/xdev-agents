@@ -3,11 +3,12 @@
 // texts, and a run with the keyboard only. The browser is that of browser.cjs.
 //   node e2e/run-knowledge-web.cjs [--shots <folder>]
 const assert = require('node:assert/strict');
-const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { openBrowser, shotsFolder, until } = require('./browser.cjs');
 const { sample, startStandIn } = require('../test/agents-stand-in.cjs');
+const removeFolder = require('../test/remove-folder.cjs');
 
 const wide = [1280, 800], phone = [360, 780];
 const shop = '/home/me/code/shop', handbook = '/home/me/code/handbook', day = 86_400_000;
@@ -166,7 +167,7 @@ async function main() {
   } finally {
     await browser?.close();
     await daemon.stop();
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    removeFolder(root);
   }
 }
 

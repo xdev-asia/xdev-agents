@@ -1,17 +1,18 @@
 // The runner of git commands (src/daemon/git.ts): what it says of a command that failed, took too long or wrote too much.
 const assert = require('node:assert/strict');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { mkdtempSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test, describe, before, after } = require('node:test');
 const { AgentsError } = require('../dist/daemon/agent-types.js');
 const { git, GitFailure, refusal } = require('../dist/daemon/git.js');
+const removeFolder = require('./remove-folder.cjs');
 
 describe('git for the daemon', () => {
   let folder;
   before(() => { folder = mkdtempSync(join(tmpdir(), 'xdev-git-')); });
   // On Windows a git that was ended for its long output leaves a program that holds the folder for a moment.
-  after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  after(() => removeFolder(folder));
 
   test('gives the output, with a variable and an input of the caller', async () => {
     const run = git({ dataFolder: folder });

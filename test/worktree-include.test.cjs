@@ -8,6 +8,7 @@ const { test, describe, before, after } = require('node:test');
 const { git: runner } = require('../dist/daemon/git.js');
 const { copyIncluded, reaches } = require('../dist/daemon/worktree-include.js');
 const { GitWorktrees } = require('../dist/daemon/worktrees.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const windows = process.platform === 'win32';
 const saved = { ...process.env };
@@ -38,7 +39,7 @@ before(() => {
 });
 after(() => {
   for (const name of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM']) if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
-  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  removeFolder(root);
 });
 
 describe('.worktreeinclude', () => {

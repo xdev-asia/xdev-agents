@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
+const { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test, describe, before, after } = require('node:test');
@@ -7,6 +7,7 @@ const { startDaemon } = require('../dist/daemon/main.js');
 const { DaemonSettings } = require('../dist/daemon/settings.js');
 const { cliOptions, client, ptyLibrary } = require('../e2e/pty-harness.cjs');
 const { codeFor, loadPage, until } = require('../e2e/web-harness.cjs');
+const removeFolder = require('./remove-folder.cjs');
 
 /** A program the daemon can start as the CLI of an account: e2e/fake-pty-cli.cjs in echo mode with the arguments it was given. */
 function fakeCli(directory, name) {
@@ -46,7 +47,7 @@ describe('the Terminals page', { skip }, () => {
     // The pty host is detached and outlives the daemon: end it with its terminals.
     const record = client.findPtyHost(data);
     if (record) try { process.kill(record.pid); } catch { /* gone */ }
-    for (const path of [data, bin, work]) try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* left in the temporary folder */ }
+    for (const path of [data, bin, work]) try { removeFolder(path); } catch { /* left in the temporary folder */ }
   });
 
   /** The page, signed in and on Terminals: Agents comes first. */

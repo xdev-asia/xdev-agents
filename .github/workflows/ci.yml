@@ -44,31 +44,39 @@ jobs:
             desktop/package-lock.json
       - run: npm ci
       - run: npm test
+        # A test that hangs says where only when its step ends.
+        timeout-minutes: 15
+      # What follows runs after a failed test too: one run then says everything that is wrong on a system.
       - name: The page in a browser
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled()
         run: npm run test:web
 
       # The unpacked app comes first: it makes the runtime that the tests start.
       - name: Install the packager of the desktop app
+        if: ${{ !cancelled() }}
         run: npm ci
         working-directory: desktop
       - name: Build the desktop app, unpacked
+        if: ${{ !cancelled() }}
         run: npm run build:dir
         working-directory: desktop
         env:
           # The packager signs nothing in a pull request otherwise. There is no key: on macOS it is the ad hoc signature, without which nothing starts.
           CSC_FOR_PULL_REQUEST: true
       - name: Tests of the desktop app
+        if: ${{ !cancelled() }}
         run: npm test
         working-directory: desktop
       - name: Let the app use its sandbox
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled()
         # Ubuntu allows it only to programs with an AppArmor profile, which the .deb package installs. This computer is thrown away after the run.
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Start the desktop app
+        if: ${{ !cancelled() }}
         run: npm run test:app
         working-directory: desktop
       - name: Start the unpacked desktop app
+        if: ${{ !cancelled() }}
         run: npm run test:app -- --packed
         working-directory: desktop
 

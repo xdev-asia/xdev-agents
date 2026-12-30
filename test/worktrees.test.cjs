@@ -8,6 +8,7 @@ const { join } = require('node:path');
 const { test, describe, before, after } = require('node:test');
 const { AgentsError } = require('../dist/daemon/agent-types.js');
 const { GitWorktrees, branchFor } = require('../dist/daemon/worktrees.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const windows = process.platform === 'win32';
 let root, data, main, base, count = 0;
@@ -40,7 +41,7 @@ before(() => {
 });
 after(() => {
   for (const key of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM']) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
-  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  removeFolder(root);
 });
 
 const worktrees = extra => new GitWorktrees({ dataFolder: data, ...extra });

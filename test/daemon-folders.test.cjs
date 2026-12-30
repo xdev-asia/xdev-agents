@@ -1,11 +1,12 @@
 // The folders of this computer, from which the page chooses one (src/daemon/folders.ts).
 const assert = require('node:assert/strict');
-const { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { dirname, join, parse } = require('node:path');
 const { test, describe, before, after } = require('node:test');
 const { folderLimit, listFolders } = require('../dist/daemon/folders.js');
 const { ProjectsError } = require('../dist/daemon/projects.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const windows = process.platform === 'win32';
 const refused = (status, message) => error => error instanceof ProjectsError && error.status === status && message.test(error.message);
@@ -20,7 +21,7 @@ describe('the folders of this computer', () => {
     symlinkSync(join(home, 'Docs'), join(home, 'link'), 'junction');
     symlinkSync(join(home, 'gone'), join(home, 'broken'), 'junction');
   });
-  after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+  after(() => removeFolder(home));
 
   test('begins at home, sorted as a person sorts, without files, hidden folders and links that lead nowhere', async () => {
     const list = await listFolders({}, { home });

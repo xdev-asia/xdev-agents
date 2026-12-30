@@ -1,12 +1,13 @@
 // The commands of the projects (src/daemon/command-runs.ts) as real programs: their order and their end, what they get and what is kept of
 // them, and that nothing of them stays behind.
 const assert = require('node:assert/strict');
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test, describe, before, after, afterEach } = require('node:test');
 const { AgentsError } = require('../dist/daemon/agent-types.js');
 const { CommandRuns, commandEnvironment, plainOutput } = require('../dist/daemon/command-runs.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const windows = process.platform === 'win32';
 const one = '11111111-1111-4111-8111-111111111111', two = '22222222-2222-4222-8222-222222222222';
@@ -48,7 +49,7 @@ const pidIn = file => until(() => existsSync(file) && Number(readFileSync(file, 
 
 before(() => { root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-runs-'))); });
 afterEach(async () => { await Promise.all(open.map(runs => runs.dispose())); open = []; });
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+after(() => removeFolder(root));
 
 describe('a run', () => {
   test('runs its commands one after the other in the folder, and keeps what they wrote', async () => {

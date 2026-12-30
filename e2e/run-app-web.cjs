@@ -4,13 +4,14 @@
 //   node e2e/run-app-web.cjs [--shots <folder>]
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
+const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { openBrowser, shotsFolder, until } = require('./browser.cjs');
 const { codeFor } = require('./web-harness.cjs');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { findPtyHost, processAlive } = require('../dist/daemon/pty-client.js');
+const removeFolder = require('../test/remove-folder.cjs');
 
 async function main() {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-app-web-')));
@@ -173,7 +174,7 @@ async function main() {
       try { process.kill(host.pid); } catch { /* gone */ }
       await until(() => !processAlive(host.pid), 'the end of the pty host');
     }
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeFolder(root);
   }
 }
 

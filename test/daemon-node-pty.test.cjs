@@ -1,12 +1,13 @@
 const assert = require('node:assert/strict');
 const { test, describe } = require('node:test');
 const { randomBytes } = require('node:crypto');
-const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { findNodePty, loadNodePty, ptyLibraries } = require('../dist/daemon/node-pty.js');
 const { startPtyHost, startReason } = require('../dist/daemon/pty-client.js');
 const { daemonKeyFile } = require('../dist/daemon/pty-protocol.js');
+const removeFolder = require('./remove-folder.cjs');
 
 // The pty host loads @lydell/node-pty (prebuilt binaries for win32, darwin, linux) and falls back to node-pty
 //.
@@ -95,7 +96,7 @@ describe('the pty host without a pty library', () => {
     } finally {
       if (before === undefined) delete process.env.XDEV_AGENTS_TEST_PTY_MODULES;
       else process.env.XDEV_AGENTS_TEST_PTY_MODULES = before;
-      rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      removeFolder(data);
     }
   });
 

@@ -2,11 +2,12 @@
 // terminals closed before it is removed, a CLI opened through terminalLaunch in the pty host, and at most `terminalsPerAccount`
 // Claude terminals with the quota status line, only in a trusted folder.
 const assert = require('node:assert/strict');
-const { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
+const { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } = require('node:fs');
 const { request } = require('node:http');
 const { tmpdir } = require('node:os');
 const { basename, join, sep } = require('node:path');
 const { test, describe, after } = require('node:test');
+const removeFolder = require('./remove-folder.cjs');
 
 const harness = require(join(__dirname, '..', 'e2e', 'pty-harness.cjs'));
 const { waitUntil, client } = harness;
@@ -84,7 +85,7 @@ after(() => { for (const [name, value] of Object.entries(savedHome)) if (value =
 
 /** Best effort: on Windows a CLI that is still ending keeps its folder. */
 function remove(path) {
-  try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* left in the temporary folder */ }
+  try { removeFolder(path); } catch { /* left in the temporary folder */ }
 }
 
 function endPtyHost(data) {

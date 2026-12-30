@@ -6,6 +6,7 @@ const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSyn
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test, describe } = require('node:test');
+const removeFolder = require('./remove-folder.cjs');
 
 const harness = require(join(__dirname, '..', 'e2e', 'pty-harness.cjs'));
 const { waitUntil, client } = harness;
@@ -24,7 +25,7 @@ const other = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 
 const folder = () => mkdtempSync(join(tmpdir(), 'xdev-daemon-agents-'));
 /** Best effort: on Windows a program that is still ending keeps its folder. */
-const remove = path => { try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* left in the temporary folder */ } };
+const remove = path => { try { removeFolder(path); } catch { /* left in the temporary folder */ } };
 const turn = () => new Promise(resolve => setImmediate(resolve));
 const refused = (status, pattern) => error => {
   assert.ok(error instanceof AgentsError, String(error?.stack ?? error));

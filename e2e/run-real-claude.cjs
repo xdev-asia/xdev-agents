@@ -5,10 +5,11 @@
 //   node e2e/run-real-claude.cjs
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
+const { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const removeFolder = require('../test/remove-folder.cjs');
 
 const claude = execFileSync('sh', ['-c', 'command -v claude'], { encoding: 'utf8' }).trim();
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-real-claude-'))), home = join(root, 'home');
@@ -142,7 +143,7 @@ async function main() {
     await daemon.stop();
     if (host) { try { process.kill(host.pid); } catch { /* gone */ } await until(() => !processAlive(host.pid), 'the end of the terminal host'); }
     api.stop();
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    removeFolder(root);
   }
 }
 

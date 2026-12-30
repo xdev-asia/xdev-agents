@@ -10,6 +10,7 @@ const { ptyLibrary } = require('../e2e/pty-harness.cjs');
 const { findDaemon, provenRequest } = require('../dist/daemon/daemon-start.js');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { findPtyHost, processAlive } = require('../dist/daemon/pty-client.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const skip = ptyLibrary().skip ?? false;
 const git = (folder, ...args) => execFileSync('git', ['-C', folder, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { encoding: 'utf8' });
@@ -61,7 +62,7 @@ describe('the agents in a daemon', { skip, timeout: 120_000 }, () => {
     const host = findPtyHost(data);
     await daemon?.stop();
     if (host) { try { process.kill(host.pid); } catch { /* gone */ } await until(() => !processAlive(host.pid), 'the end of the pty host'); }
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    removeFolder(root);
   });
 
   test('an agent whose account is not signed in says so, until the account is signed in', async () => {

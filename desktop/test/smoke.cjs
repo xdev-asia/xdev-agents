@@ -3,11 +3,12 @@
 // the profile are its own, the ports are free ones, and it stops the daemon and the terminal host that it started. `--shots <folder>` keeps pictures.
 const assert = require('node:assert/strict');
 const { execFileSync, spawn, spawnSync } = require('node:child_process');
-const { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } = require('node:fs');
+const { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, writeFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { WebSocket } = require('ws');
+const removeFolder = require('../../test/remove-folder.cjs');
 
 const linux = process.platform === 'linux', desktop = join(__dirname, '..');
 const option = name => process.argv.includes(name) ? resolve(process.argv[process.argv.indexOf(name) + 1]) : undefined;
@@ -212,7 +213,7 @@ async function main() {
     for (const name of ['daemon.json', 'ptyhost.json']) if (record(name)) pids.add(record(name).pid);
     try { stop('--terminals'); } catch (error) { console.error(`stop: ${error.message}`); }
     await until(() => [...pids].every(pid => !alive(pid)), 'the end of the daemon and the terminal host', 10_000).catch(() => { for (const pid of pids) if (alive(pid)) process.kill(pid, 'SIGKILL'); });
-    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+    removeFolder(root);
   }
 }
 

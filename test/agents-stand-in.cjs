@@ -2,7 +2,7 @@
 // under the daemon's own CSP, and the routes and events of docs/specs/2026-12-29-agents-app-plan.md with the shapes of
 // src/daemon/agent-types.ts. It keeps lists and answers; it starts no program and knows no rule of the real one beyond what a test needs.
 const { createHash, createHmac, randomUUID } = require('node:crypto');
-const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
+const { mkdtempSync, readFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -12,6 +12,7 @@ const { shellCsp } = require('../dist/daemon/http.js');
 const { SharedMemory } = require('../dist/daemon/shared-memory.js');
 const { shellHtml, webAssets } = require('../dist/daemon/web-shell.js');
 const { protocols } = require('../dist/names.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const session = { id: 'stand-in', secret: 'stand-in-secret' };
 const minute = 60_000;
@@ -390,7 +391,7 @@ async function startStandIn(data = sample()) {
       server.closeAllConnections();
       await new Promise(done => server.close(done));
       await memory.dispose();
-      rmSync(memoryFolder, { recursive: true, force: true, maxRetries: 5 });
+      removeFolder(memoryFolder);
     }
   };
 }

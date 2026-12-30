@@ -1,6 +1,6 @@
 // The settings API: what the Settings page lists and changes. Every route needs the session.
 const assert = require('node:assert/strict');
-const { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } = require('node:fs');
 const { request } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -8,6 +8,7 @@ const { test, describe } = require('node:test');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { proof, token } = require('../dist/daemon/auth.js');
 const { settingSchemas } = require('../dist/daemon/settings.js');
+const removeFolder = require('./remove-folder.cjs');
 
 function call(port, path, { method = 'GET', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
@@ -39,7 +40,7 @@ async function signIn(port, key) {
 }
 
 const folder = () => mkdtempSync(join(tmpdir(), 'xdev-daemon-settings-api-'));
-const remove = path => { try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* left in the temporary folder */ } };
+const remove = path => { try { removeFolder(path); } catch { /* left in the temporary folder */ } };
 
 const program = 'claudeExecutable', perAccount = 'quota.terminalsPerAccount', port = 'terminalPort';
 

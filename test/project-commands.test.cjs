@@ -6,6 +6,7 @@ const { tmpdir } = require('node:os');
 const { join, sep } = require('node:path');
 const { test, describe, beforeEach, afterEach } = require('node:test');
 const { DaemonProjects, ProjectsError } = require('../dist/daemon/projects.js');
+const removeFolder = require('./remove-folder.cjs');
 
 const refused = (status, message) => error => error instanceof ProjectsError && error.status === status && message.test(error.message);
 
@@ -18,7 +19,7 @@ describe('the commands of a project', () => {
     projects = new DaemonProjects({ dataFolder: data });
     for (const path of [shop, api]) { await projects.add({ path }); await projects.trust({ path, trusted: true }); }
   });
-  afterEach(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  afterEach(() => removeFolder(root));
   const shown = async path => (await projects.list()).projects.find(project => project.path === path);
 
   test('are kept for each project in a private file of the app, and shown with the project', async () => {
