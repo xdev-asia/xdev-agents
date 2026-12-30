@@ -40,6 +40,27 @@ interface AgentTask {
 
 A review by an agent that did not write the code comes after step 8, for the engine and for the page. Its findings are repaired before the first merge into `main`.
 
+## Working side by side
+
+After step 1 the parts of steps 2 to 9 are written at the same time, each in a worktree and on a branch `work/<part>` of its own, against the interfaces of `src/daemon/agent-types.ts`. They are put on `feat/part-1` one by one, with all tests run after each.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /api/agents` | | `{agents}` |
+| `POST /api/agents/add` | `{name, account, project, worktree?, leader?, bypass?}` | `{agent}` |
+| `POST /api/agents/start`, `/stop` | `{agent}` | `{agent}` |
+| `POST /api/agents/change` | `{agent, name?, leader?}` | `{agent}` |
+| `POST /api/agents/remove` | `{agent}` | `{removed, kept?}` |
+| `POST /api/agents/send-now` | `{agent}` | `{agent}` |
+| `GET /api/tasks` | | `{tasks}` |
+| `POST /api/tasks/add` | `{project, title, text, agent?}` | `{task}` |
+| `POST /api/tasks/assign` | `{task, agent}` | `{task}` |
+| `POST /api/tasks/reply` | `{task, text}` | `{task}` |
+| `POST /api/tasks/close` | `{task, dropped?}` | `{task}` |
+| `POST /api/accounts/link` | `{provider, name, path}` | the account, with `linked: true` |
+
+The message field of an agent replies on its task in Doing, Needs you or To check, the newest first; without one it makes a task whose title is the first line.
+
 ## Choices made here
 
 | # | Question | Choice | Instead of |
@@ -49,7 +70,7 @@ A review by an agent that did not write the code comes after step 8, for the eng
 | 3 | What an event line holds | Time, event, type, tool name, session id, the first 200 characters of the prompt with a hash of the whole, the last message up to 8,000 characters | The whole input of the hook |
 | 4 | "Delivered" | The hash of the text equals the hash in `UserPromptSubmit` | Comparing the visible text |
 | 5 | A person types | The terminal host sends `typed` at most once a second for input of a tab. A host that does not know the event is treated as if a person typed: messages wait for **Send now** | A new protocol number, which would end the open terminals at an update |
-| 6 | Text left in the field by the daemon | The agent is held until the next `UserPromptSubmit` or `Interrupt`, or until the person presses **Send now** | Deleting the text with keys, which may delete a person's text |
+| 6 | Text left in the field by the daemon | The agent is held until a prompt of the person sends it, or until they press **Send now**. An interrupt does not end it: the text still stands there | Deleting the text with keys, which may delete a person's text |
 | 7 | Codex and Gemini agents | They have no state but the last output, and a task given to them is refused with the reason | Sending without knowing the state |
 | 8 | Permission mode of a new agent | Normal, or bypass after a yes in a trusted project | A third mode |
 | 9 | A project that is not trusted | Its agents cannot be started | Starting them without hooks |

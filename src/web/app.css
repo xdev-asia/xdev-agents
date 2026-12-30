@@ -1,0 +1,229 @@
+/* The daemon's page. Tokens of @xdev-asia/ui only: no raw colours or font sizes. */
+/* The names of the pages are short, and the terminals and the board want the width. */
+:root { --w-side: 13.5rem; }
+.app-stack { display: flex; flex-direction: column; gap: var(--x-space-4); min-width: 0; }
+.app-loaded { display: contents; }
+.app-pane { display: flex; justify-content: center; padding: var(--x-space-8) 0; }
+.app-center { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--x-space-4); padding: var(--x-space-6); }
+.app-muted { margin: 0; font: var(--type-status); color: var(--text-2); }
+.app-small { font: var(--type-tag); }
+.app-mono { font-family: var(--font-mono); }
+.app-path { overflow-wrap: anywhere; }
+.app-strong { font: var(--type-label); color: var(--text-1); }
+.app-error { margin: 0; font: var(--type-status); color: var(--danger); }
+.app-section { margin: var(--x-space-4) 0 0; font: var(--type-section); color: var(--text-1); }
+.app-cell { display: flex; flex-direction: column; gap: var(--x-space-1); min-width: 0; }
+.app-tags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2); }
+.app-meters { display: flex; flex-direction: column; gap: var(--x-space-2); min-width: 12rem; }
+.app-meter { display: flex; flex-direction: column; gap: var(--x-space-1); }
+.app-setting-control { display: flex; flex-direction: column; gap: var(--x-space-2); width: 24rem; max-width: 100%; }
+.app-setting-control > .app-tags { justify-content: flex-end; }
+.app-term { display: flex; flex-direction: column; gap: var(--x-space-3); min-width: 0; }
+.app-term-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--x-space-3); }
+.app-term-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2); }
+.app-term-host {
+  height: calc(100dvh - 20rem);
+  min-height: 15rem;
+  overflow: auto;
+  padding: var(--x-space-2);
+  background: var(--bg-0);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+}
+.app-term-host .xterm { height: 100%; }
+/* xterm.js paints it black and gives it a scroll bar, which show below the last row; the scroll bar in use is another element. */
+.app-term-host .xterm .xterm-viewport { background-color: transparent; overflow: hidden; }
+.app-term-host:focus-within { outline: 2px solid var(--x-color-focus); outline-offset: 1px; }
+/* The text for a screen reader lies over the rows; the switch and its label stay on one line. */
+.app-term-reader { white-space: nowrap; }
+.app-term-leave { margin-left: auto; white-space: nowrap; }
+/* A phone has no such key, and little room. */
+@media (width < 40rem) { .app-term-leave { display: none; } }
+/* The heading of an agent takes the focus when it opens, to be read out, and the changes after a merge. A person at the keyboard sees where that is. */
+[data-focus-home]:focus { outline: none; }
+[data-focus-home]:focus-visible { outline: 2px solid var(--x-color-focus); outline-offset: 4px; border-radius: var(--radius-s); }
+
+/* On a phone a dialog has its buttons at the bottom, where the messages of the page are too: these go to the top then. */
+@media (width < 40rem) {
+  body:has([role="dialog"], [role="alertdialog"]) .x-toaster[data-position^="bottom"] { top: var(--x-space-4); bottom: auto; }
+}
+
+/* Text of agents, tasks and the person, as it was written; it cannot turn the direction of the words around it. */
+.app-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.app-clamp, .app-agents .x-board-card-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.app-box { padding: var(--x-space-3); border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--bg-2); }
+.app-part { display: flex; flex-direction: column; gap: var(--x-space-2); min-width: 0; }
+.app-part h3 { margin: 0; }
+.app-count { font: var(--type-mono); color: var(--text-3); }
+.app-state { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--x-space-2); font: var(--type-status); color: var(--text-2); }
+.app-state-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* The folders of this computer below the field of a path. */
+.app-folder { gap: var(--x-space-2); }
+.app-folders { border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--bg-1); overflow: hidden; }
+.app-folders-head { display: flex; align-items: center; gap: var(--x-space-3); padding: var(--x-space-2); border-bottom: 1px solid var(--line); background: var(--bg-2); }
+.app-folders-note { margin: 0; padding: var(--x-space-2) var(--x-space-3); }
+.app-folders ul { margin: 0; padding: var(--x-space-1); max-height: 14rem; overflow-y: auto; list-style: none; }
+.app-folders li button {
+  display: flex; align-items: center; gap: var(--x-space-2); width: 100%; min-height: 2rem; padding: var(--x-space-1) var(--x-space-2);
+  border: 0; border-radius: var(--radius-s); background: none; font: var(--type-body); color: var(--text-1); text-align: start; cursor: pointer;
+}
+.app-folders li button > :first-child { flex: none; color: var(--text-3); }
+.app-folders li button:hover { background: var(--bg-3); }
+
+/* The list of agents: rows of the width of the page, each with four parts beside each other or below each other. */
+/* A name of 80 letters without a space has to break too. */
+.app-agents { container: agents / inline-size; min-height: 100%; overflow-wrap: anywhere; }
+.app-groups { gap: var(--x-space-6); }
+.app-group { display: flex; align-items: center; gap: var(--x-space-2); margin: 0; font: var(--type-heading); color: var(--text-1); }
+.app-rows { border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--bg-1); overflow: hidden; }
+.app-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--x-space-2) var(--x-space-4); align-items: center; padding: var(--x-space-3) var(--x-space-4); }
+.app-row + .app-row { border-top: 1px solid var(--line); }
+.app-row-title { font: var(--type-body); font-weight: 600; color: var(--text-1); }
+.app-row-state, .app-row-account { grid-column: 1 / -1; }
+.app-row-detail { font: var(--type-body); color: var(--text-1); -webkit-line-clamp: 2; }
+.app-row-account { flex-direction: row; flex-wrap: wrap; gap: var(--x-space-1) var(--x-space-3); font: var(--type-status); color: var(--text-2); }
+.app-row-actions { grid-column: 2; grid-row: 1; display: flex; align-items: center; justify-content: flex-end; gap: var(--x-space-2); }
+[data-state="needs"] > .app-rows { border-color: var(--warn); background: linear-gradient(var(--warn-bg), var(--warn-bg)) var(--bg-1); }
+[data-state="needs"] .app-row + .app-row { border-top-color: var(--warn); }
+@container agents (width >= 48rem) {
+  .app-row { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) 9.5rem 11rem; }
+  .app-row-state, .app-row-account { grid-column: auto; }
+  .app-row-actions { grid-column: auto; grid-row: auto; }
+  .app-row-account { flex-direction: column; }
+}
+
+/* The form for the first agent: a width to read and write in. */
+.app-start { width: 100%; max-width: 44rem; }
+
+/* The board: five columns that share the width, or one below the other. Nothing is dragged. */
+.app-filter { display: flex; }
+.app-board .x-board { flex-direction: column; height: auto; padding-bottom: 0; overflow: visible; }
+.app-board .x-board-col { flex: none; min-width: 0; max-width: none; }
+.app-board .x-board-col-body { overflow: visible; }
+.app-column-empty { padding: var(--x-space-1); }
+@container agents (width >= 56rem) {
+  .app-board .x-board { flex-direction: row; gap: var(--x-space-2); min-height: 24rem; }
+  .app-board .x-board-col { flex: 1 1 0; }
+}
+.app-card { display: flex; flex-direction: column; gap: var(--x-space-2); }
+.app-card-report, .app-card-message { display: flex; flex-direction: column; gap: var(--x-space-1); }
+.app-card-message[data-trouble] { padding: var(--x-space-2); border-radius: var(--radius-s); background: var(--danger-bg); color: var(--text-1); }
+.app-card-buttons { display: flex; flex-wrap: wrap; gap: var(--x-space-2); }
+.app-messages { display: flex; flex-direction: column; gap: var(--x-space-3); margin: 0; padding: 0; list-style: none; }
+
+/* One agent: the terminal beside the messages and tasks, each as high as the window, or all below each other. */
+.app-agent { display: flex; flex-direction: column; gap: var(--x-space-4); }
+.app-agent > .x-page-header { margin-bottom: 0; }
+.app-facts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-1) var(--x-space-4); font: var(--type-status); }
+.app-note { padding: 0; font: var(--type-body); color: var(--text-2); }
+.app-agent-panes, .app-agent-side { display: flex; flex-direction: column; gap: var(--x-space-4); min-width: 0; }
+.app-agent-side > * { flex: none; }
+.app-agent-terminal { display: flex; flex-direction: column; gap: var(--x-space-3); min-width: 0; }
+.app-agent-pane { min-width: 0; }
+.app-agent-pane[hidden] { display: none; }
+.app-agent .app-term-host { height: 55dvh; }
+.app-message .x-composer { border-top: 0; background: transparent; }
+.app-part > .app-message .x-composer { padding-inline: 0; }
+.app-part > .app-message .app-message-error { padding-inline: 0; }
+.app-message-error, .app-message-hint { margin: 0; padding: 0 var(--x-space-4) var(--x-space-3); }
+@container agents (width >= 56rem) {
+  .app-agent { height: calc(100dvh - var(--h-header) - 2 * var(--x-space-6)); min-height: 32rem; }
+  .app-agent-panes { flex: 1; flex-direction: row; min-height: 0; }
+  .app-agent-terminal { flex: 1; }
+  .app-agent-pane { flex: 1; min-height: 0; }
+  .app-agent-changes { overflow-y: auto; }
+  .app-agent-terminal .app-term { height: 100%; }
+  .app-agent .app-term-host { flex: 1; height: auto; min-height: 0; }
+  .app-agent-side { flex: none; width: 21rem; overflow-y: auto; }
+}
+
+/* What an agent changed: the files, each with its lines below it when it is open. */
+.app-changes { display: flex; flex-direction: column; gap: var(--x-space-4); padding: var(--x-space-1); container: changes / inline-size; }
+/* Inside, where the pane that scrolls does not cut it off. */
+.app-changes:focus-visible { outline-offset: -2px; }
+.app-changes-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--x-space-1) var(--x-space-4); align-items: center; }
+.app-changes-head > p { grid-column: 1 / -1; }
+.app-changes-title { gap: var(--x-space-3); }
+.app-changes-merge { display: flex; flex-direction: column; align-items: flex-start; gap: var(--x-space-2); font: var(--type-body); color: var(--text-1); }
+.app-changes-merge > p { max-width: 100%; }
+.app-conflicts { margin: 0; padding-left: var(--x-space-4); }
+.app-files { margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--bg-1); overflow: hidden; }
+.app-files > li + li { border-top: 1px solid var(--line); }
+.app-file {
+  display: grid; grid-template-columns: auto 4rem minmax(0, 1fr) auto; gap: var(--x-space-1) var(--x-space-2); align-items: baseline;
+  width: 100%; padding: var(--x-space-2) var(--x-space-3); border: 0; background: none; color: var(--text-1); font: var(--type-status); text-align: start; cursor: pointer;
+}
+.app-file:hover { background: var(--bg-3); }
+.app-file:focus-visible { outline: 2px solid var(--x-color-focus); outline-offset: -2px; }
+.app-file > svg { align-self: start; margin-top: 1px; }
+.app-file-kind { color: var(--text-2); }
+.app-file-kind[data-kind="added"] { color: var(--ok); }
+.app-file-kind[data-kind="deleted"] { color: var(--danger); }
+.app-file-path { display: flex; flex-direction: column; min-width: 0; font: var(--type-mono); line-height: 1.5; }
+.app-file-from { color: var(--text-2); }
+.app-file-text { border-top: 1px solid var(--line); background: var(--bg-0); }
+.app-file-note { margin: 0; padding: var(--x-space-3); }
+.app-diff { padding-block: var(--x-space-1); font: var(--type-mono); line-height: 1.6; tab-size: 4; }
+.app-diff-line { display: grid; grid-template-columns: auto 1.25rem minmax(0, 1fr); }
+.app-diff-line[data-kind="added"] { background: var(--ok-bg); }
+.app-diff-line[data-kind="removed"] { background: var(--danger-bg); }
+.app-diff-number { display: flex; align-items: flex-start; gap: var(--x-space-2); padding: 0 var(--x-space-2); border: 0; background: none; font: inherit; color: var(--text-2); user-select: none; }
+.app-diff-number > span { min-width: calc(var(--digits) * 1ch); text-align: right; }
+button.app-diff-number { cursor: pointer; scroll-margin-block: var(--x-space-6); }
+button.app-diff-number:hover { color: var(--text-1); text-decoration: underline; }
+button.app-diff-number:focus-visible { outline: 2px solid var(--x-color-focus); outline-offset: -2px; }
+.app-diff-sign { text-align: center; user-select: none; }
+[data-kind="added"] > .app-diff-sign { color: var(--ok); }
+[data-kind="removed"] > .app-diff-sign { color: var(--danger); }
+.app-diff-text { padding-right: var(--x-space-2); color: var(--text-1); }
+.app-diff-rest { grid-column: 1 / -1; padding: var(--x-space-1) var(--x-space-2); color: var(--text-2); }
+.app-diff-line[data-kind="part"]:not(:first-child) { margin-top: var(--x-space-1); border-top: 1px solid var(--line); }
+/* Room for a finger. */
+@media (pointer: coarse) {
+  .app-file { min-height: 2.75rem; align-items: center; }
+  .app-file > svg { align-self: center; margin-top: 0; }
+  .app-folders li button { min-height: 2.75rem; }
+  button.app-diff-number { min-height: 1.5rem; }
+}
+/* One column of numbers where there is little room: the one of now, and of a line that was removed the one it had. */
+@container changes (width < 36rem) {
+  .app-diff-line:not([data-kind="removed"]) .app-diff-old, [data-kind="removed"] .app-diff-new { display: none; }
+}
+
+/* The commands of a project as they ran for an agent, and what they wrote. */
+.app-run { display: flex; flex-direction: column; gap: var(--x-space-1); margin: 0; padding: 0; list-style: none; }
+.app-run > li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--x-space-4); min-width: 0; }
+.app-run > li > .app-mono { font: var(--type-mono); color: var(--text-1); min-width: 0; }
+.app-run .app-state { color: var(--text-2); }
+.app-run-box > .app-part-head > h2, .app-run-box > .app-part-head > h3 { margin: 0; }
+.app-run-box { padding: var(--x-space-3); border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--bg-1); font: var(--type-body); color: var(--text-1); }
+.app-output { box-sizing: border-box; height: 60dvh; padding: var(--x-space-3); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--bg-0); }
+.app-output:focus-visible { outline: 2px solid var(--x-color-focus); outline-offset: -2px; }
+.app-output > section + section { margin-top: var(--x-space-4); padding-top: var(--x-space-3); border-top: 1px solid var(--line); }
+.app-output-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--x-space-4); margin-bottom: var(--x-space-2); color: var(--text-1); }
+.app-output pre { margin: 0; font: var(--type-mono); line-height: 1.5; color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* What agents wrote down: each text stands in a frame of its own, below who wrote it. */
+.app-knowledge { container: knowledge / inline-size; min-height: 100%; overflow-wrap: anywhere; }
+.app-knowledge-bar { display: flex; flex-wrap: wrap; gap: var(--x-space-3); }
+.app-knowledge-bar > * { flex: 1 1 14rem; max-width: 24rem; min-width: 0; }
+.app-part-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--x-space-2) var(--x-space-4); }
+.app-proposal { display: flex; flex-direction: column; gap: var(--x-space-3); padding: var(--x-space-4); }
+.app-proposal > p { margin: 0; font: var(--type-body); color: var(--text-1); }
+.app-rows > li + li { border-top: 1px solid var(--line); }
+[data-state="needs"] .app-rows > li + li { border-top-color: var(--warn); }
+.app-memory {
+  box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--x-space-1) var(--x-space-3); align-items: center; width: 100%; padding: var(--x-space-3) var(--x-space-4);
+  border: 0; background: none; color: inherit; text-align: start; cursor: pointer;
+}
+.app-memory:hover { background: var(--bg-3); }
+.app-memory:focus-visible { outline: 2px solid var(--x-color-focus); outline-offset: -2px; }
+.app-memory > .app-muted { grid-column: 1; }
+.app-memory > .app-tags { grid-column: 2; grid-row: 1 / span 2; }
+.app-memory-line { font: var(--type-body); color: var(--text-1); }
+.app-quote { display: flex; flex-direction: column; align-items: flex-start; gap: var(--x-space-1); margin: 0; min-width: 0; }
+.app-quote > blockquote { display: flex; flex-direction: column; align-self: stretch; gap: var(--x-space-2); margin: 0; }
+.app-quote-short { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
+.app-fieldset { display: flex; flex-direction: column; gap: var(--x-space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.app-fieldset > legend { margin-bottom: var(--x-space-2); padding: 0; }

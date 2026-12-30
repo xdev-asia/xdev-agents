@@ -1,0 +1,6 @@
+{
+  "statusLine": {
+    "type": "command",
+    "command": "$d=$env:XDEV_AGENTS_QUOTA_FOLDER; $n=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); if ($env:XDEV_AGENTS_QUOTA_NOW -match '^[0-9]{1,10}$') { $n=[long]$env:XDEV_AGENTS_QUOTA_NOW }; $s=Get-Content -TotalCount 1 \"$d/quota.stamp\" -ErrorAction SilentlyContinue; $x=Get-Content -TotalCount 1 \"$d/quota.txt\" -ErrorAction SilentlyContinue; if ($s -match '^[0-9]{1,10}$' -and $x -and [long]$s -gt ($n - 30) -and [long]$s -le $n) { [Console]::Out.Write($x) } else { $p='node'; if ($env:XDEV_AGENTS_NODE -and (Test-Path -LiteralPath $env:XDEV_AGENTS_NODE)) { $p=$env:XDEV_AGENTS_NODE }; & $p -e \"require(process.env.XDEV_AGENTS_QUOTA_HOOK)\" }"
+  }
+}

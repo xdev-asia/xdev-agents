@@ -47,7 +47,7 @@ An agent is a name, an account, a project, a folder and the id of its CLI sessio
 - It runs as a terminal of the daemon, so the person can open it, watch it and type in it. It keeps running when the page or the daemon stops.
 - **Start** after a stop or a restart of the computer opens the same Claude conversation with `--resume`.
 - **Folder:** in a git repository a new agent gets a worktree of its own on the branch `xdev/agent/<name>`, so two agents do not write to the same files. The person can choose the project's folder instead.
-- **Permissions:** the CLI asks as usual. The bypass mode of the CLI can be chosen, under two conditions: a trusted project and a yes in a dialog.
+- **Permissions:** the CLI asks as usual, except for the app's own six tools (part 5), which the settings file of each agent allows (decided by the owner on 2026-12-29): an agent that reports the end of its task would otherwise wait for the person. The bypass mode of the CLI can be chosen, under two conditions: a trusted project and a yes in a dialog.
 - **Remove** closes the terminal. A worktree with changes or commits of its own is kept, and the page says where it is.
 
 ### 2. What an agent is doing
@@ -90,7 +90,7 @@ The daemon types the text as a paste and presses Enter. **Measured:** a text of 
 1. The daemon sends only when the agent is Idle, and looks at the state again between the paste and the Enter, at least 150 ms after the paste. When the state changed, it does not press Enter, and the card says that the text may stand in the input field.
 2. A message for a working agent waits, is shown as waiting, and goes out when the turn ends.
 3. It is never sent in the states Needs you, Limit reached, Stopped or unknown.
-4. It waits while a person types in that terminal: after a key of theirs, until the next `UserPromptSubmit`, or until they press **Send now** on the card. Otherwise their half-written text would be sent with it. Text of its own that the daemon left in the field counts the same way.
+4. It waits while a person types in that terminal: after a key of theirs, until the next `UserPromptSubmit`, or until they press **Send now** on the card. Otherwise their half-written text would be sent with it. Text of its own that the daemon left in the field counts the same way. The answer to a permission dialog is no such text (decided by the owner on 2026-12-29): when one key was pressed in the dialog, or Enter was the last one, nothing waits for it.
 5. The message counts as delivered when `UserPromptSubmit` comes with the same text. Without it after 10 s the card says "Not delivered" and nothing is sent again by itself.
 
 The answer to a permission is given by the person in the terminal, which the card opens. Buttons for it are not in part 1.

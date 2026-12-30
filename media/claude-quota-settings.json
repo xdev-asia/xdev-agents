@@ -1,0 +1,6 @@
+{
+  "statusLine": {
+    "type": "command",
+    "command": "d=\"$XDEV_AGENTS_QUOTA_FOLDER\"; if read -r t 2>/dev/null < \"$d/quota.stamp\" && read -r x 2>/dev/null < \"$d/quota.txt\" && [ -n \"$x\" ] && { n=$XDEV_AGENTS_QUOTA_NOW; [[ $n =~ ^[0-9]{1,10}$ ]] || printf -v n '%(%s)T' -1; } && [[ $t =~ ^[0-9]{1,10}$ ]] && [ \"$t\" -gt \"$((n - 30))\" ] && [ \"$t\" -le \"$n\" ]; then printf %s \"$x\"; else command -v node >/dev/null 2>&1 || node() { ELECTRON_RUN_AS_NODE=1 \"$XDEV_AGENTS_NODE\" \"$@\"; }; node -e \"require(process.env.XDEV_AGENTS_QUOTA_HOOK)\"; fi"
+  }
+}
