@@ -41,7 +41,7 @@ describe('the commands of a project on the page', () => {
     daemon = await startStandIn(data);
     page = loadPage(daemon.url, daemon.port, { realSockets: true });
     started.push({ daemon, page });
-    await until(() => page.button('New agent') && !page.button('New agent').disabled && daemon.connected() === 1, 'the page with its events');
+    await until(() => page.button('New agent') && !page.button('New agent').disabled && named('Open docs') && daemon.connected() === 1, 'the page with its agents and events');
   }
   const set = (data, agent, patch) => Object.assign(data.agents.find(item => item.name === agent), patch);
   /** The changes of docs, which is idle with everything committed. */

@@ -127,7 +127,7 @@ async function main() {
     for (const { pid } of [daemon, host]) pids.add(pid);
     await app.shot('signed-in');
 
-    // The page is a page: nothing of Node.js, no way out of the daemon's address, no window, no permission but the clipboard.
+    // The page is a page: nothing of Node.js, no way out of the daemon's address, no window, no permission but to write to the clipboard and to notify.
     assert.equal(await app.run('[typeof require, typeof process, typeof module].join()'), 'undefined,undefined,undefined');
     assert.match(await app.run('navigator.userAgent'), / xDevAgentsDesktop\/\d+\.\d+\.\d+$/);
     assert.equal(await app.run('location.hash'), '');
@@ -137,7 +137,7 @@ async function main() {
     assert.equal(await app.run(`window.open('file:///') === null`), true);
     assert.deepEqual(visits, []);
     const allowed = name => app.run(`navigator.permissions.query({ name: '${name}' }).then(found => found.state)`);
-    assert.deepEqual([await allowed('clipboard-write'), await allowed('clipboard-read'), await allowed('notifications'), await allowed('geolocation')], ['granted', 'denied', 'denied', 'denied']);
+    assert.deepEqual([await allowed('clipboard-write'), await allowed('clipboard-read'), await allowed('notifications'), await allowed('geolocation')], ['granted', 'denied', 'granted', 'denied']);
     if (linux) {
       const renderers = readdirSync('/proc').filter(name => {
         try { const line = readFileSync(`/proc/${name}/cmdline`, 'utf8'); return line.includes('--type=renderer') && line.includes(profile); } catch { return false; }
