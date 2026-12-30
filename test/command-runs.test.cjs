@@ -156,6 +156,17 @@ describe('the end of a run', () => {
     for (const file of [own, child]) if (existsSync(file)) assert.equal(alive(Number(readFileSync(file, 'utf8'))), false);
   });
 
+  // Windows ends programs one by one, from a list that is old by then: a command that is just starting others is the hard case.
+  test('finds the programs that begin in that moment too', { skip: !windows && 'a group is ended at once here' }, async t => {
+    const places = [150, 250, 350, 450, 600, 800].map(commandMs => ({ commandMs, w: place({ commandMs }) }));
+    const families = await Promise.all(places.map(async ({ commandMs, w }) => { const { own, child, command } = family(w); await w.start([command]); return { commandMs, w, own, child }; }));
+    // One that was missed may not have written its number yet.
+    await new Promise(done => setTimeout(done, 2_000));
+    const left = families.flatMap(({ commandMs, own, child }) => Object.entries({ own, child }).filter(([, file]) => existsSync(file) && alive(Number(readFileSync(file, 'utf8')))).map(([name]) => `${name} after ${commandMs} ms`));
+    t.diagnostic(families.map(({ commandMs, w, own, child }) => `${commandMs} ms: ${[own, child].filter(existsSync).length} had begun; ${w.log.join('; ') || 'none was late'}`).join(' | '));
+    assert.deepEqual(left, []);
+  });
+
   test('a program that a command left behind does not hold the run, serves the next commands, and goes with the run', { skip: windows }, async () => {
     const w = place(), file = join(w.base, 'server'), server = w.node(stays(file));
     const looks = w.node(`const { existsSync, readFileSync } = require('fs'); const until = Date.now() + 5000;

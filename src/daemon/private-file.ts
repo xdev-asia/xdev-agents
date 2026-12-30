@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
  * explicit ones (an elevated creator's SYSTEM and Administrators) are all gone. Other processes of the same user are out of scope: they can read the files as the user.
  */
 
-function system32(program: string): string {
+export function system32(program: string): string {
   return join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'System32', program);
 }
 

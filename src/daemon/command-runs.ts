@@ -355,7 +355,7 @@ export class CommandRuns {
 
   /** One command, until its own program has ended, or all of its programs when it is stopped. */
   private command(active: Active, text: string): Promise<Pick<RunCommand, 'state' | 'code' | 'why'> & { ms: number }> {
-    const { request: { folder, project }, output } = active, begun = performance.now();
+    const { request: { folder, project }, output } = active, begun = performance.now(), since = Date.now();
     return new Promise(resolve => {
       let child: ChildProcess, ending: 'stopped' | 'late' | undefined, over = false;
       const timers: NodeJS.Timeout[] = [];
@@ -382,7 +382,7 @@ export class CommandRuns {
       const end = (why: 'stopped' | 'late') => {
         if (ending || over) return;
         ending = why;
-        void (child.pid === undefined ? Promise.resolve() : this.endGroup(child.pid)).then(() => finish(why === 'late' ? { state: 'failed', why } : { state: 'stopped' }));
+        void (child.pid === undefined ? Promise.resolve() : this.endGroup(child.pid, since)).then(() => finish(why === 'late' ? { state: 'failed', why } : { state: 'stopped' }));
       };
       active.end = () => end('stopped');
       timers.push(setTimeout(() => end('late'), this.options.commandMs ?? 30 * 60_000));
@@ -401,10 +401,11 @@ export class CommandRuns {
     });
   }
 
-  /** Asks the programs of a group to end, makes them, and waits until they are gone. */
-  private async endGroup(pid: number): Promise<void> {
+  /** Asks the programs of a group to end, makes them, and waits until they are gone. `since`: when the first of them was started, for Windows. */
+  private async endGroup(pid: number, since?: number): Promise<void> {
     if (windows) {
-      await endTree(pid);
+      const late = await endTree(pid, since);
+      if (late) this.options.log(`runs: ${late} of the programs of ${pid} began while the others were ended, and were ended after them`);
       return;
     }
     const gone = async (ms: number) => {
