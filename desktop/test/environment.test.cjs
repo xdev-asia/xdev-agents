@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { chmodSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { delimiter, join } = require('node:path');
 const { test } = require('node:test');
@@ -32,6 +32,24 @@ test('the shell is asked as a login shell that is interactive, and what it print
     const env = await shellEnvironment(process.execPath, { PATH: '/usr/bin:/bin', SHELL: shell }, process.platform);
     assert.equal(env.PATH, '/opt/tools:/usr/bin:/bin');
     assert.equal(env.TOOLS, 'two\nlines');
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('the shell has a group of its own, so it cannot take the terminal of the app, and one that hangs ends with what it started', { skip: process.platform === 'win32' }, async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'xdev-shell-group-')), shell = join(folder, 'shell'), started = join(folder, 'started');
+  const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  try {
+    writeFileSync(shell, '#!/bin/sh\nexport SELF="$$" GROUP="$(ps -o pgid= -p $$)"\neval "$2"\n');
+    chmodSync(shell, 0o755);
+    const env = await shellEnvironment(process.execPath, { PATH: process.env.PATH, SHELL: shell }, process.platform);
+    assert.equal(env.GROUP.trim(), env.SELF);
+    writeFileSync(shell, `#!/bin/sh\nsleep 20 &\necho $! > '${started}'\nwait\n`);
+    assert.equal(await shellEnvironment(process.execPath, { PATH: process.env.PATH, SHELL: shell }, process.platform, 500), undefined);
+    const pid = Number(readFileSync(started, 'utf8'));
+    for (const end = Date.now() + 2_000; alive(pid) && Date.now() < end;) await new Promise(done => setTimeout(done, 20));
+    assert.equal(alive(pid), false);
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

@@ -1,5 +1,6 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { delimiter } from 'node:path';
+import { endProgram } from '../../src/daemon/end-program';
 
 /** The environment of the daemon, which every terminal gets: that of the person's shell, and nothing of the app. */
 
@@ -39,16 +40,24 @@ export function shellEnvironment(node: string, own: NodeJS.ProcessEnv, platform:
   const shell = own.SHELL;
   if (platform === 'win32' || !shell) return Promise.resolve(undefined);
   return new Promise(resolve => {
-    // Detached: an interactive shell takes the terminal it is in, which would stop an app that was started from one.
-    const options = { env: own, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, detached: true } as const;
-    const child = execFile(shell, ['-ilc', `'${node.replace(/'/g, `'\\''`)}' -e '${print}'`], options, (_error, stdout) => {
+    // In a session of its own, which `execFile` does not make: an interactive shell takes the terminal it is in, and an app that was started from
+    // one would be stopped.
+    const child = spawn(shell, ['-ilc', `'${node.replace(/'/g, `'\\''`)}' -e '${print}'`], { env: own, stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+    let said = '';
+    const end = () => void endProgram(child), late = setTimeout(end, timeoutMs);
+    child.stdout.setEncoding('utf8').on('data', (piece: string) => {
+      said += piece;
+      if (said.length > 4 * 1024 * 1024) end();
+    });
+    const answer = () => {
+      clearTimeout(late);
       try {
-        const found: unknown = JSON.parse(String(stdout).split(mark)[1]);
+        const found: unknown = JSON.parse(said.split(mark)[1]);
         resolve(found && typeof found === 'object' ? found as NodeJS.ProcessEnv : undefined);
       } catch {
         resolve(undefined);
       }
-    });
-    child.stdin?.end();
+    };
+    child.on('error', answer).on('close', answer);
   });
 }
