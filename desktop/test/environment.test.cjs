@@ -1,23 +1,26 @@
 const assert = require('node:assert/strict');
 const { chmodSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { delimiter, join } = require('node:path');
 const { test } = require('node:test');
 const { daemonEnvironment, shellEnvironment } = require('./load.cjs')('environment');
+
+/** Folders as this system writes them in one variable. */
+const list = (...folders) => folders.join(delimiter);
 
 test('what belongs to the app stays out of the environment of the daemon, and so of every terminal', () => {
   const mount = '/tmp/.mount_xdevAbCd';
   const env = daemonEnvironment({
-    HOME: '/home/linh', PATH: `${mount}:${mount}/usr/sbin:/usr/bin:/bin`, LD_LIBRARY_PATH: `${mount}/usr/lib`, XDG_DATA_DIRS: `${mount}/usr/share/:/usr/share/`,
+    HOME: '/home/linh', PATH: list(mount, `${mount}/usr/sbin`, '/usr/bin', '/bin'), LD_LIBRARY_PATH: `${mount}/usr/lib`, XDG_DATA_DIRS: list(`${mount}/usr/share/`, '/usr/share/'),
     GSETTINGS_SCHEMA_DIR: `${mount}/usr/share/glib-2.0/schemas`, APPDIR: mount, APPIMAGE: '/home/linh/xdev.AppImage', ARGV0: 'xdev.AppImage', OWD: '/home/linh',
     ELECTRON_RUN_AS_NODE: '1', ELECTRON_NO_ATTACH_CONSOLE: '1', CHROME_DESKTOP: 'x.desktop', NODE_OPTIONS: '--max-old-space-size=99', LANG: 'vi_VN.UTF-8'
   }, undefined);
-  assert.deepEqual(env, { HOME: '/home/linh', PATH: '/usr/bin:/bin', XDG_DATA_DIRS: '/usr/share/', NODE_OPTIONS: '--max-old-space-size=99', LANG: 'vi_VN.UTF-8' });
+  assert.deepEqual(env, { HOME: '/home/linh', PATH: list('/usr/bin', '/bin'), XDG_DATA_DIRS: '/usr/share/', NODE_OPTIONS: '--max-old-space-size=99', LANG: 'vi_VN.UTF-8' });
 });
 
 test('an app that no terminal started gets the PATH and the variables of the shell of the person', () => {
-  const env = daemonEnvironment({ HOME: '/Users/linh', PATH: '/usr/bin:/bin:/own', LANG: 'C' }, { PATH: '/opt/homebrew/bin:/usr/bin', LANG: 'vi_VN.UTF-8', HTTPS_PROXY: 'http://proxy:3128', SHLVL: '1', PWD: '/', OLDPWD: '/x', _: '/usr/bin/env', TERM: 'dumb', APPDIR: '/x' });
-  assert.deepEqual(env, { HOME: '/Users/linh', PATH: '/opt/homebrew/bin:/usr/bin:/bin:/own', LANG: 'C', HTTPS_PROXY: 'http://proxy:3128' });
+  const env = daemonEnvironment({ HOME: '/Users/linh', PATH: list('/usr/bin', '/bin', '/own'), LANG: 'C' }, { PATH: list('/opt/homebrew/bin', '/usr/bin'), LANG: 'vi_VN.UTF-8', HTTPS_PROXY: 'http://proxy:3128', SHLVL: '1', PWD: '/', OLDPWD: '/x', _: '/usr/bin/env', TERM: 'dumb', APPDIR: '/x' });
+  assert.deepEqual(env, { HOME: '/Users/linh', PATH: list('/opt/homebrew/bin', '/usr/bin', '/bin', '/own'), LANG: 'C', HTTPS_PROXY: 'http://proxy:3128' });
 });
 
 test('the shell is asked as a login shell that is interactive, and what it prints besides does not matter', { skip: process.platform === 'win32' }, async () => {
