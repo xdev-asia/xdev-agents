@@ -10,7 +10,8 @@ const { git, GitFailure, refusal } = require('../dist/daemon/git.js');
 describe('git for the daemon', () => {
   let folder;
   before(() => { folder = mkdtempSync(join(tmpdir(), 'xdev-git-')); });
-  after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 3 }));
+  // On Windows a git that was ended for its long output leaves a program that holds the folder for a moment.
+  after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
   test('gives the output, with a variable and an input of the caller', async () => {
     const run = git({ dataFolder: folder });

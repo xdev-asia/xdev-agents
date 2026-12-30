@@ -1,7 +1,7 @@
 // Chrome or Chromium (CHROME, or one on the PATH) over its debugging port, for the checks of the page in a real browser: run-web.cjs and
 // run-agents-web.cjs. It gets a profile of its own and reaches nothing but 127.0.0.1.
 const { execFileSync, spawn } = require('node:child_process');
-const { mkdirSync, writeFileSync } = require('node:fs');
+const { mkdirSync, rmSync, writeFileSync } = require('node:fs');
 const { join, resolve } = require('node:path');
 const { WebSocket } = require('ws');
 
@@ -54,10 +54,10 @@ async function connect(address) {
 
 /** A browser with one empty page. `root`: a folder for its profile and its home. `shots`: where `shot` writes; without it `shot` does nothing. */
 async function openBrowser(root, shots) {
-  const home = join(root, 'home');
+  const home = join(root, 'home'), profile = join(root, 'profile');
   mkdirSync(home, { recursive: true });
   const browser = spawn(findBrowser(), [
-    '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(root, 'profile')}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--disable-component-update', '--disable-sync', '--disable-extensions', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--window-size=1280,900', 'about:blank'
   ], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, HOME: home } });
   let errors = '', cdp;
@@ -65,6 +65,8 @@ async function openBrowser(root, shots) {
   const close = async () => {
     cdp?.close();
     if (browser.exitCode === null) { const gone = new Promise(done => browser.once('exit', done)); browser.kill(); await gone; }
+    // Its other programs end a little later and write until then, and Node.js 22 does not look again at a folder that got a file while it was removed.
+    await until(() => { try { rmSync(profile, { recursive: true, force: true }); return true; } catch { return false; } }, 'the end of the other programs of the browser');
   };
   try {
     const [, address] = await until(() => /DevTools listening on (ws:\S+)/.exec(errors), 'the browser').catch(error => { throw new Error(`${error.message}\n${errors}`); });

@@ -204,14 +204,17 @@ function closed(run: CommandRun): CommandRun {
   return { ...run, commands };
 }
 
-/** Whether there is still a program in the group. On Windows a group is not known. */
+/**
+ * Whether there is still a program in the group. On Windows a group is not known. EPERM is a group with programs that take no signal from here: on
+ * macOS also those that ended a moment ago, until the system has put them away.
+ */
 function groupLives(pid: number): boolean {
   if (windows) return false;
   try {
     process.kill(-pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 

@@ -1,6 +1,6 @@
 // What a terminal of an account is started with (src/terminal-launch.ts), and the status line command it may get (media/).
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -80,10 +80,14 @@ describe('the status line command', { skip: process.platform === 'win32' && 'it 
 
   function run(folder, extra = {}) {
     const input = JSON.stringify({ rate_limits: { five_hour: { used_percentage: 42, resets_at: now + 900 } }, transcript_path: 'private' });
-    return execFileSync('bash', ['-c', command], {
+    const { status, stdout, stderr, error } = spawnSync('bash', ['-c', command], {
       input, encoding: 'utf8', timeout: 20_000,
       env: { ...process.env, XDEV_AGENTS_QUOTA_FOLDER: folder, XDEV_AGENTS_QUOTA_HOOK: join(media, 'claude-quota.cjs'), XDEV_AGENTS_NODE: process.execPath, ...extra }
     });
+    // The last text is printed without reading the input, so the command can be over before all of that is written.
+    if (error && error.code !== 'EPIPE') throw error;
+    assert.equal(status, 0, stderr);
+    return stdout;
   }
 
   test('it writes the reading to the folder of the account, and for 30 s prints the last text without starting node', t => {
