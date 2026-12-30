@@ -58,26 +58,24 @@ export async function installRuntime(source: string, data: string): Promise<Runt
   if (await whole()) return runtime;
   makeDataFolder(data);
   await mkdir(runtimesFolder(data), { recursive: true, mode: 0o700 });
-  const part = `${folder}.${randomUUID()}.part`;
+  const part = `${folder}.${randomUUID()}.part`, broken = `${folder}.${randomUUID()}.part`;
   try {
     await copy(source, part);
-    // Another app can have finished meanwhile, and its daemon may run from there.
-    if (!await whole()) {
-      await rm(folder, { recursive: true, force: true });
-      for (let attempt = 1; ; attempt++) {
-        try {
-          await rename(part, folder);
-          break;
-        } catch (error) {
-          if (await whole()) break;
-          // Windows refuses it for a moment while a virus scanner reads the new files.
-          if (attempt === 30 || !['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-          await new Promise(done => setTimeout(done, 100));
-        }
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await rename(part, folder);
+        break;
+      } catch (error) {
+        // Another app was faster, and its daemon may run from there by now: nothing that is whole is touched.
+        if (await whole()) break;
+        // Windows refuses it for a moment too while a virus scanner reads the new files.
+        if (attempt === 30 || !['ENOTEMPTY', 'EEXIST', 'EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+        // One that is not whole goes out of the way in one step. Deleted file by file it could be the good one of an app that comes in between.
+        if (!await rename(folder, broken).then(() => true, () => false)) await new Promise(done => setTimeout(done, 100));
       }
     }
   } finally {
-    await rm(part, { recursive: true, force: true });
+    for (const rest of [part, broken]) await rm(rest, { recursive: true, force: true });
   }
   return runtime;
 }

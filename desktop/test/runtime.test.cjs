@@ -52,6 +52,14 @@ test('two that copy at once end with one good copy', async () => {
   assert.deepEqual(readdirSync(join(data, 'runtime')), ['0.1.0-aaaaaaaaaaaa']);
 });
 
+test('the one that is there first stays: its daemon may run from it while another app is still copying', async () => {
+  for (const id of ['0.1.0-aaaaaaaaaaaa', '0.1.1-aaaaaaaaaaaa', '0.1.2-aaaaaaaaaaaa', '0.1.3-aaaaaaaaaaaa', '0.1.4-aaaaaaaaaaaa']) {
+    const from = source(id), file = ({ main }) => statSync(main, { bigint: true }).ino, all = [1, 2, 3].map(() => installRuntime(from, data));
+    const first = file(await Promise.any(all));
+    assert.deepEqual((await Promise.all(all)).map(file), [first, first, first], id);
+  }
+});
+
 test('the others go only when they are told to', async () => {
   const old = await installRuntime(source('0.1.0-aaaaaaaaaaaa'), data), now = await installRuntime(source('0.2.0-bbbbbbbbbbbb'), data);
   assert.ok(existsSync(old.folder), 'the terminal host of an older version may run from it');
