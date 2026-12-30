@@ -2,7 +2,7 @@
  * Whether a Claude account is signed in, by the word of its own CLI: `claude auth status`. It only informs. An answer that does not come, or
  * that is not understood, is "not known", and nothing is refused for any of them. Codex and Gemini are not asked.
  */
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { terminalLaunch } from '../terminal-launch';
 import { findTerminalExecutable, terminalProfileId, type TerminalProfile } from '../terminal-profiles';
 import type { DaemonAccounts } from './accounts';
@@ -24,19 +24,26 @@ export function askClaude(settings: Pick<DaemonSettings, 'get'>, look: DaemonAcc
     if (!cli || signal.aborted) return undefined;
     const { shellPath, shellArgs, env } = terminalLaunch({ profile, action: 'open', platform: process.platform, systemRoot: process.env.SystemRoot, cli, args: ['auth', 'status'] });
     return new Promise(done => {
-      const child = execFile(shellPath, shellArgs, {
-        cwd: profile.folder, env: terminalEnvironment(process.env, env, process.platform), maxBuffer: 64 * 1024, windowsHide: true, encoding: 'utf8'
-      }, (error, stdout) => {
+      // A group of its own, so that the end of a shell is also that of the program it waits for. `execFile` makes none.
+      const child = spawn(shellPath, shellArgs, {
+        cwd: profile.folder, env: terminalEnvironment(process.env, env, process.platform), stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, detached: process.platform !== 'win32'
+      });
+      let said = '';
+      const answer = (code: number | null) => {
         clearTimeout(late);
         signal.removeEventListener('abort', end);
+        if (code === null) { done(undefined); return; }
         // It ends with code 1 when the account is not signed in, and says so in the same way.
-        if (error && typeof error.code !== 'number') { done(undefined); return; }
         try {
-          const { loggedIn } = JSON.parse(stdout) as { loggedIn?: unknown };
+          const { loggedIn } = JSON.parse(said) as { loggedIn?: unknown };
           done(typeof loggedIn === 'boolean' ? loggedIn : undefined);
         } catch { done(undefined); }
+      };
+      child.on('error', () => answer(null)).on('close', answer);
+      child.stdout.setEncoding('utf8').on('data', (piece: string) => {
+        said += piece;
+        if (said.length > 64 * 1024) end();
       });
-      child.stdin?.on('error', () => undefined).end();
       // Not the options `timeout` and `signal` of Node.js: on Windows the first ends only the shell of a `.cmd`, and the second answers before the
       // program has ended.
       const end = () => void endProgram(child), late = setTimeout(end, ms);

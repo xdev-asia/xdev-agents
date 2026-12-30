@@ -1,6 +1,7 @@
 // The commands of the projects (src/daemon/command-runs.ts) as real programs: their order and their end, what they get and what is kept of
 // them, and that nothing of them stays behind.
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -43,8 +44,8 @@ function place(options = {}) {
   return { base, data, folder, log, changes, make, node, runs, start, files: () => (existsSync(join(data, 'state', 'agent-runs')) ? readdirSync(join(data, 'state', 'agent-runs')).sort() : []) };
 }
 
-/** Writes its process id into `file` and stays; `more` runs first. */
-const stays = (file, more = '') => `${more}require('fs').writeFileSync(${JSON.stringify(file)}, String(process.pid)); setInterval(() => {}, 1000);`;
+/** Writes its process id into `file` and stays, with a sign of life beside it; `more` runs first. */
+const stays = (file, more = '') => `${more}require('fs').writeFileSync(${JSON.stringify(file)}, String(process.pid)); setInterval(() => require('fs').appendFileSync(${JSON.stringify(`${file}.beat`)}, '.'), 50);`;
 const pidIn = file => until(() => existsSync(file) && Number(readFileSync(file, 'utf8')), `a program that writes ${file}`);
 
 before(() => { root = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-runs-'))); });
@@ -131,12 +132,23 @@ describe('the end of a run', () => {
     return { own, child, command: node(`${deaf}require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(deaf + stays(child))}], { stdio: 'inherit' }); ${stays(own)}`) };
   };
 
+  const idIn = file => Number(readFileSync(file, 'utf8'));
+  /** Those of the programs that wrote these files that still run. Windows gives the number of one that ended to another at once, so there their signs of life count. */
+  const running = async files => {
+    const begun = files.filter(existsSync), beats = file => statSync(`${file}.beat`, { throwIfNoEntry: false })?.size ?? 0;
+    if (!windows) return begun.filter(file => alive(idIn(file)));
+    const before = begun.map(beats);
+    await new Promise(done => setTimeout(done, 1_000));
+    return begun.filter((file, index) => beats(file) > before[index]);
+  };
+
   test('with Stop comes at once, for each program that a command started', async () => {
     const w = place(), { own, child, command } = family(w), going = w.start([command, 'echo never']);
-    const pids = [await pidIn(own), await pidIn(child)];
+    await pidIn(own);
+    await pidIn(child);
     assert.equal(w.runs.active(one), 'checks');
     await w.runs.stop(one);
-    assert.deepEqual(pids.map(alive), [false, false]);
+    assert.deepEqual(await running([own, child]), []);
     const run = await going;
     assert.deepEqual([run.state, run.commands.map(({ state }) => state), run.why], ['stopped', ['stopped', 'skipped'], undefined]);
     assert.equal(w.runs.active(one), undefined);
@@ -153,17 +165,25 @@ describe('the end of a run', () => {
   test('comes when a command takes too long: it failed then', async () => {
     const w = place({ commandMs: 700 }), { own, child, command } = family(w), run = await w.start([command, 'echo never']);
     assert.deepEqual([run.state, run.commands.map(({ state, why }) => [state, why])], ['failed', [['failed', 'late'], ['skipped', undefined]]]);
-    for (const file of [own, child]) if (existsSync(file)) assert.equal(alive(Number(readFileSync(file, 'utf8'))), false);
+    assert.deepEqual(await running([own, child]), []);
   });
 
   // Windows ends programs one by one, from a list that is old by then: a command that is just starting others is the hard case.
-  test('finds the programs that begin in that moment too', { skip: !windows && 'a group is ended at once here' }, async t => {
-    const places = [150, 250, 350, 450, 600, 800].map(commandMs => ({ commandMs, w: place({ commandMs }) }));
-    const families = await Promise.all(places.map(async ({ commandMs, w }) => { const { own, child, command } = family(w); await w.start([command]); return { commandMs, w, own, child }; }));
-    // One that was missed may not have written its number yet.
-    await new Promise(done => setTimeout(done, 2_000));
-    const left = families.flatMap(({ commandMs, own, child }) => Object.entries({ own, child }).filter(([, file]) => existsSync(file) && alive(Number(readFileSync(file, 'utf8')))).map(([name]) => `${name} after ${commandMs} ms`));
-    t.diagnostic(families.map(({ commandMs, w, own, child }) => `${commandMs} ms: ${[own, child].filter(existsSync).length} had begun; ${w.log.join('; ') || 'none was late'}`).join(' | '));
+  test('finds the programs that begin in that moment too', { skip: !windows && 'a group is ended at once here', timeout: 90_000 }, async t => {
+    const tried = [];
+    for (const moments of [[60, 100, 150, 200, 250, 300], [120, 180, 240, 350, 400, 450], [90, 220, 280, 500, 600, 800]]) {
+      tried.push(...await Promise.all(moments.map(async commandMs => {
+        const w = place({ commandMs }), { own, child, command } = family(w);
+        await w.start([command]);
+        return { commandMs, w, files: [own, child] };
+      })));
+    }
+    // One that was missed may not have written anything yet.
+    await new Promise(done => setTimeout(done, 1_000));
+    const left = await running(tried.flatMap(({ files }) => files));
+    const others = tried.flatMap(({ files }) => files).filter(file => existsSync(file) && !left.includes(file) && alive(idIn(file))).map(idIn);
+    const names = others.length ? spawnSync('powershell.exe', ['-NoProfile', '-Command', `Get-Process -Id ${others.join(',')} | ForEach-Object { "$($_.Id) $($_.ProcessName) $($_.StartTime.ToString('HH:mm:ss.fff'))" }`], { encoding: 'utf8' }).stdout.trim() : '';
+    t.diagnostic(`${tried.length} commands, ${tried.flatMap(({ files }) => files).filter(existsSync).length} programs; late: ${tried.flatMap(({ commandMs, w }) => w.log.map(line => `${commandMs} ms: ${line}`)).join('; ') || 'none'}; numbers that another has now: ${names.replace(/\s*\n\s*/g, ', ') || 'none'}`);
     assert.deepEqual(left, []);
   });
 
@@ -184,9 +204,10 @@ describe('the end of a run', () => {
 
   test('comes with the end of the daemon, and nothing begins after it', async () => {
     const w = place({ atOnce: 1 }), { own, child, command } = family(w), going = w.start([command]), waiting = w.start(['echo never'], { agent: two });
-    const pids = [await pidIn(own), await pidIn(child)];
+    await pidIn(own);
+    await pidIn(child);
     await w.runs.dispose();
-    assert.deepEqual(pids.map(alive), [false, false]);
+    assert.deepEqual(await running([own, child]), []);
     assert.deepEqual([(await going).state, (await waiting).state, (await waiting).commands[0].state], ['stopped', 'stopped', 'skipped']);
     await assert.rejects(w.start(['echo 1']), refused(503, /stopping/));
     const next = w.make();

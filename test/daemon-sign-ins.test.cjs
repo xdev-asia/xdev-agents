@@ -76,6 +76,13 @@ describe('the question to the CLI', () => {
     assert.ok(Date.now() - begun < 4_000);
   });
 
+  test('is ended with the program that the shell started', { skip: windows && 'taskkill ends the tree there: end-program.test.cjs', timeout: 30_000 }, async () => {
+    const file = join(root, 'real'), alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const begun = () => existsSync(file) && Number(readFileSync(file, 'utf8'));
+    await asked(`writeFileSync(${JSON.stringify(file)}, String(process.pid)); setTimeout(() => {}, 8_000);`, { change: (_profile, stop) => { void until(begun, 'program').then(() => stop.abort()); } });
+    await until(() => !alive(begun()), 'end of the program');
+  });
+
   test('does not run for a folder that is gone: the CLI would make it again', async () => {
     assert.equal(await asked(`writeFileSync(${JSON.stringify(join(root, 'ran'))}, '');`, { change: profile => rmSync(profile.configDir, { recursive: true }) }), undefined);
     assert.equal(existsSync(join(root, 'ran')), false);

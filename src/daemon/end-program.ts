@@ -54,11 +54,16 @@ function lives(pid: number): boolean {
 }
 
 /**
- * Ends a program that has no group of its own, at once. What it started can outlive it (a shell that waits for the real program; on Windows also
- * one that began in this moment) and holds its output then. Nobody reads that any more: open, it would keep `close` from ever being told.
+ * Ends a program at once, with its group when it was started with one (`detached`; Windows has none). What it started can outlive it all the same,
+ * in a group of its own or, on Windows, because it began in this moment, and holds its output then. Nobody reads that any more: open, it would keep
+ * `close` from ever being told.
  */
 export async function endProgram(child: ChildProcess): Promise<void> {
-  if (process.platform === 'win32' && child.pid !== undefined && child.exitCode === null) await endTree(child.pid);
+  const { pid } = child;
+  if (pid !== undefined && child.exitCode === null && child.signalCode === null) {
+    if (process.platform === 'win32') await endTree(pid);
+    else try { process.kill(-pid, 'SIGKILL'); } catch { /* It has no group. */ }
+  }
   child.kill('SIGKILL');
   child.stdout?.destroy();
   child.stderr?.destroy();
