@@ -7,3 +7,4 @@ build/
 .accounts
 .env*
 .claude/settings.local.json
+.codegraph/
