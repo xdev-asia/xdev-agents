@@ -88,7 +88,7 @@ async function openBrowser(root, shots) {
       /** The errors of the page and its console so far. */
       problems, send, run, close,
       press: label => until(() => run(`(() => { const button = [...document.querySelectorAll('button')].find(item => item.textContent.trim() === ${JSON.stringify(label)}); button?.click(); return Boolean(button); })()`), `the button ${label}`),
-      shows: pattern => until(() => run(`${pattern}.test(document.body.innerText)`), `the text ${pattern}`),
+      shows: pattern => until(() => run(`${pattern}.test(document.body?.innerText ?? '')`), `the text ${pattern}`),
       async shot(name) {
         if (!shots) return;
         await new Promise(done => setTimeout(done, 300));

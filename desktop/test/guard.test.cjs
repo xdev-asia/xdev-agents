@@ -1,6 +1,9 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { actionOf, actionUrl, allowedNavigation, allowedPermission, localPage, outsideLink } = require('./load.cjs')('guard');
+const { actionOf, actionUrl, allowedNavigation, allowedPermission, asksForWindow, localPage, outsideLink } = require('./load.cjs')('guard');
+
+/** As `showWindowUrl` of src/names.ts has it. */
+const showWindowUrl = 'xdev-agents-app://action/show';
 
 const origin = 'http://127.0.0.1:8840';
 
@@ -25,11 +28,21 @@ test('the local pages ask for something with a link; nothing else is an action',
   for (const url of [localPage, `${localPage}stop`, actionUrl('stop'), actionUrl('constructor'), 'https://example.com/start', 'x', '']) assert.equal(actionOf(url), undefined, url);
 });
 
-test('the page may write text to the clipboard, and nothing else', () => {
-  assert.equal(allowedPermission('clipboard-sanitized-write', `${origin}/`, origin), true);
-  assert.equal(allowedPermission('clipboard-sanitized-write', 'https://example.com/', origin), false);
-  assert.equal(allowedPermission('clipboard-sanitized-write', `${origin}/`, undefined), false);
-  for (const permission of ['clipboard-read', 'notifications', 'media', 'geolocation', 'openExternal', 'fullscreen', 'display-capture', 'fileSystem', 'usb', 'unknown']) {
+test('the page may write text to the clipboard and show notifications, and nothing else', () => {
+  for (const permission of ['clipboard-sanitized-write', 'notifications']) {
+    assert.equal(allowedPermission(permission, `${origin}/`, origin), true, permission);
+    assert.equal(allowedPermission(permission, 'https://example.com/', origin), false, permission);
+    assert.equal(allowedPermission(permission, `${origin}/`, undefined), false, permission);
+  }
+  for (const permission of ['clipboard-read', 'media', 'geolocation', 'openExternal', 'fullscreen', 'display-capture', 'fileSystem', 'usb', 'unknown']) {
     assert.equal(allowedPermission(permission, `${origin}/`, origin), false, permission);
   }
+});
+
+test('only the page of the daemon brings the window to the front, and only with the one address for it', () => {
+  assert.equal(asksForWindow(showWindowUrl, `${origin}/`, origin), true);
+  assert.equal(asksForWindow(showWindowUrl, 'https://example.com/', origin), false);
+  assert.equal(asksForWindow(showWindowUrl, `${origin}/`, undefined), false);
+  for (const url of [`${showWindowUrl}?x`, 'https://example.com/', `${origin}/`, '']) assert.equal(asksForWindow(url, `${origin}/`, origin), false, url);
+  assert.equal(outsideLink(showWindowUrl), undefined, 'it is no link for the browser of the person');
 });

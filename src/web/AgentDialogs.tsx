@@ -1,17 +1,19 @@
-import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Banner, Button, Checkbox, CopyButton, DescriptionList, Dialog, Field, FormDialog, Select, Textarea } from '@xdev-asia/ui';
 import { limits } from '../daemon/agent-types';
 import { useAgents, useDraft, useNow } from './agents-data';
 import { agentsFor, count, noTasksReason, projectName, stateLine, textProblem } from './agents-view';
-import { providers, type AgentAnswer, type AgentRemovedAnswer, type AgentTask, type PublicAccount, type PublicAgent, type PublicProject, type TaskAnswer } from './api-types';
+import { providers, type AgentAddedAnswer, type AgentRemovedAnswer, type AgentTask, type PublicAccount, type PublicAgent, type PublicProject, type TaskAnswer } from './api-types';
 import { messageOf, notify, useApi } from './common';
 import { useDialogFocus, useReturnFocus } from './focus';
+import { ModelField } from './ModelParts';
+import { chosenModel, modelChoice, modelProblem } from './runs-view';
 import { trustBody } from './ProjectsPage';
 
 const providerName = (id: string): string => providers.find(provider => provider.id === id)?.name ?? id;
 
 /** Runs the request of a dialog: `busy` while it runs, and its error stays in the dialog. `run` answers false when it failed. */
-function useRequest(): { busy: boolean; error: string; run: (request: () => Promise<void>) => Promise<boolean> } {
+export function useRequest(): { busy: boolean; error: string; run: (request: () => Promise<void>) => Promise<boolean> } {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function run(request: () => Promise<void>): Promise<boolean> {
@@ -55,12 +57,14 @@ export interface NewAgentProps {
   projects: PublicProject[];
   onClose: () => void;
   onTrusted: (project: PublicProject) => void;
-  /** The agent is there but did not start. */
+  /** The agent is there. `worktree`: one was asked for. `note`: what the daemon says about it. */
+  onMade: (agent: PublicAgent, worktree: boolean, note?: string) => void;
+  /** It did not start. */
   onNotStarted: (agent: PublicAgent, reason: string) => void;
   onOpenPage: (page: 'accounts' | 'projects') => void;
 }
 
-export function NewAgentDialog({ accounts, projects, onClose, onTrusted, onNotStarted, onOpenPage }: NewAgentProps): ReactNode {
+export function NewAgentDialog({ accounts, projects, onClose, onTrusted, onMade, onNotStarted, onOpenPage }: NewAgentProps): ReactNode {
   const { send } = useAgents();
   const usable = projects.filter(project => !project.missing);
   const [step, setStep] = useState<'form' | 'trust' | 'bypass'>('form');
@@ -71,6 +75,8 @@ export function NewAgentDialog({ accounts, projects, onClose, onTrusted, onNotSt
   const [worktree, setWorktree] = useState(true);
   const [leader, setLeader] = useState(false);
   const [bypass, setBypass] = useState(false);
+  const [model, setModel] = useState(() => modelChoice(undefined));
+  const [tries, setTries] = useState(0);
   const { busy, error, run } = useRequest();
   const content = useRef<HTMLDivElement>(null);
   useReturnFocus();
@@ -79,11 +85,13 @@ export function NewAgentDialog({ accounts, projects, onClose, onTrusted, onNotSt
   const project = usable.find(item => item.path === path), account = accounts.find(item => item.id === accountId);
   const trusted = !!project?.trusted, claude = account?.provider === 'claude';
   const cli = account ? providerName(account.provider) : 'The CLI';
+  const wrongModel = claude ? modelProblem(model) : undefined;
+  useEffect(() => { if (tries) content.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(); }, [tries]);
 
   async function create(): Promise<void> {
     const made = await run(async () => {
-      const { agent } = await send<AgentAnswer>('/api/agents/add', { name: name.trim(), account: accountId, project: path, worktree: worktree && trusted, leader: leader && claude, bypass: bypass && trusted });
-      notify(`${agent.name} was made.`, 'ok', worktree && trusted && !agent.worktree ? `${project?.name} is not a git repository, so it works in the project's folder.` : undefined);
+      const { agent, note } = await send<AgentAddedAnswer>('/api/agents/add', { name: name.trim(), account: accountId, project: path, worktree: worktree && trusted, leader: leader && claude, bypass: bypass && trusted, ...(claude ? { model: chosenModel(model) } : {}) });
+      onMade(agent, worktree && trusted, note);
       if (trusted) await send('/api/agents/start', { agent: agent.id }).catch(failure => onNotStarted(agent, messageOf(failure)));
       onClose();
     });
@@ -92,7 +100,8 @@ export function NewAgentDialog({ accounts, projects, onClose, onTrusted, onNotSt
 
   function submit(event: FormEvent): void {
     event.preventDefault();
-    if (!name.trim()) { setNameError('Give the agent a name.'); return; }
+    if (!name.trim()) setNameError('Give the agent a name.');
+    if (!name.trim() || wrongModel) { setTries(tries + 1); return; }
     if (bypass && trusted) setStep('bypass');
     else void create();
   }
@@ -146,9 +155,10 @@ export function NewAgentDialog({ accounts, projects, onClose, onTrusted, onNotSt
             return own.length ? <optgroup key={provider.id} label={provider.name}>{own.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</optgroup> : null;
           })}
         </Select>
+        {claude ? <ModelField value={model} error={tries ? wrongModel : undefined} onChange={setModel} /> : null}
         <Checkbox
           label="A worktree of its own" checked={worktree && trusted} disabled={!trusted} onChange={event => setWorktree(event.target.checked)}
-          hint={!trusted ? 'Only in a trusted project.' : worktree ? 'In a git repository it works on a branch of its own, so agents do not overwrite each other. Dependencies are installed there again.' : 'It works in the folder of the project, where other agents may write too.'}
+          hint={!trusted ? 'Only in a trusted project.' : worktree ? `In a git repository it works on a branch of its own, so agents do not overwrite each other. ${project?.commands?.setup.length ? 'The set-up commands of the project run there first.' : 'Dependencies are installed there again.'} Files that git ignores, such as .env, come along when a .worktreeinclude in the project names them.` : 'It works in the folder of the project, where other agents may write too.'}
         />
         <Checkbox
           label="Leader" checked={leader && claude} disabled={!claude} onChange={event => setLeader(event.target.checked)}
@@ -249,15 +259,17 @@ function AgentSelect({ project, value, onChange, disabled }: { project: string; 
   );
 }
 
-const newTask = 'new-task';
+/** The draft of the New task dialog. */
+export const newTask = 'new-task';
 
 /** What was written stays when the dialog is closed without a task, as a message does that was not sent. */
-export function NewTaskDialog({ projects, project, agent, onClose, onMade }: {
-  projects: PublicProject[]; project?: string; agent?: string; onClose: () => void; onMade?: (task: AgentTask) => void;
+/** `draft`: where its words are kept, when it does not begin with those the person typed before. */
+export function NewTaskDialog({ projects, project, agent, draft = newTask, onClose, onMade }: {
+  projects: PublicProject[]; project?: string; agent?: string; draft?: string; onClose: () => void; onMade?: (task: AgentTask) => void;
 }): ReactNode {
   const { send, agents, drafts } = useAgents();
-  const { title = '', text } = useDraft(newTask);
-  const [kept, setKept] = useState(!!(title || text));
+  const { title = '', text } = useDraft(draft);
+  const [kept, setKept] = useState(draft === newTask && !!(title || text));
   const [path, setPath] = useState(project ?? agents[0]?.project ?? projects[0]?.path ?? '');
   const [to, setTo] = useState(agent ?? '');
   const [tried, setTried] = useState(false);
@@ -276,7 +288,7 @@ export function NewTaskDialog({ projects, project, agent, onClose, onMade }: {
         void run(async () => {
           // The text is what the agent gets, so a task that is only a title sends the title.
           const answer = await send<TaskAnswer>('/api/tasks/add', { project: path, title: title.trim(), text: text.trim() || title.trim(), ...(to ? { agent: to } : {}) });
-          drafts.set(newTask);
+          drafts.set(draft);
           notify('Task made.');
           onMade?.(answer.task);
           onClose();
@@ -285,18 +297,18 @@ export function NewTaskDialog({ projects, project, agent, onClose, onMade }: {
     >
       <div className="app-stack" ref={content}>
         <Field
-          label="Title" autoFocus autoComplete="off" maxLength={limits.title} value={title} onChange={event => drafts.set(newTask, { title: event.target.value, text })} placeholder="Checkout page"
+          label="Title" autoFocus autoComplete="off" maxLength={limits.title} value={title} onChange={event => drafts.set(draft, { title: event.target.value, text })} placeholder="Checkout page"
           error={tried && !title.trim() ? 'Give the task a title.' : undefined}
         />
         <Textarea
-          label="What the agent should do" rows={5} value={text} onChange={event => drafts.set(newTask, { title, text: event.target.value })} error={tooLong}
+          label="What the agent should do" rows={5} value={text} onChange={event => drafts.set(draft, { title, text: event.target.value })} error={tooLong}
           hint="It gets this text as its message. Leave it empty when the title says it all."
         />
         {/* After the fields: a dialog gives the focus to its first control, and Enter there must not empty the form. */}
         {kept ? (
           <div className="app-tags">
             <span className="app-muted">This is what you began before.</span>
-            <Button size="sm" disabled={busy} onClick={() => { drafts.set(newTask); setKept(false); content.current?.querySelector('input')?.focus(); }}>Start empty</Button>
+            <Button size="sm" disabled={busy} onClick={() => { drafts.set(draft); setKept(false); content.current?.querySelector('input')?.focus(); }}>Start empty</Button>
           </div>
         ) : null}
         <Select

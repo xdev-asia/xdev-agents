@@ -45,7 +45,7 @@ describe('the event files', () => {
     files.follow(agent);
     const observed = files.observed(agent);
     assert.deepEqual([observed.state, observed.detail], ['needs', 'Allow Write "hello.txt"?']);
-    assert.deepEqual(Object.keys(observed).sort(), ['detail', 'last', 'promptAt', 'session', 'since', 'state']);
+    assert.deepEqual(Object.keys(observed).sort(), ['detail', 'last', 'model', 'promptAt', 'session', 'since', 'state']);
     assert.deepEqual([events, states], [[], []]);
     append(line('Interrupt', { session: undefined }));
     assert.equal(files.refresh(agent).state, 'idle');

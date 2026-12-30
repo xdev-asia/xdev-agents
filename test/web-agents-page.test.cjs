@@ -62,13 +62,6 @@ describe('the Agents page', () => {
     await until(() => doc().title === 'xDev Agents', 'the title without a number');
   });
 
-  test('without an agent it shows the way to the first one', async () => {
-    await open(data => Object.assign(data, { agents: [], tasks: [], projects: [], accounts: [] }));
-    await until(() => /No agents yet/.test(page.text()), 'the empty page');
-    page.click(page.button('Go to Accounts'));
-    await until(() => /No Codex accounts yet/.test(page.text()), 'the Accounts page');
-  });
-
   test('a connection that comes back reads everything again, because events were missed', async () => {
     await open();
     await until(() => row('docs'), 'the list');
@@ -409,10 +402,10 @@ describe('the Agents page', () => {
     page = loadPage(daemon.url, daemon.port, { realSockets: true });
     started.push({ daemon, page });
     await until(() => /The accounts did not load.*Internal error\./.test(page.text()) && /No agents yet/.test(page.text()), 'the word about it');
-    assert.equal(page.button('Go to Accounts'), undefined, 'there are accounts');
+    assert.doesNotMatch(page.text(), /needs an account/, 'there are accounts');
     assert.equal(page.button('New agent').disabled, true);
     page.click(page.button('Try again'));
-    await until(() => page.button('Make an agent') && !page.button('New agent').disabled, 'the last step');
+    await until(() => /Start an agent/.test(page.text()) && !page.button('New agent').disabled, 'the form');
     assert.doesNotMatch(page.text(), /did not load/);
   });
 
@@ -656,7 +649,7 @@ describe('the Agents page', () => {
     page.click(page.button('Use a sign-in of this computer'));
     await dialog(/nothing in it is copied/);
     page.click(page.button('Use this sign-in', page.dialog()));
-    await until(() => /Enter the path of the folder/.test(words(page.dialog())), 'the folder is required');
+    await until(() => /Choose the folder, or enter its path/.test(words(page.dialog())), 'the folder is required');
     page.type(field('Name'), 'Mine');
     page.type(field('Folder with the sign-in'), '/home/me/.claude');
     daemon.refuse('/api/accounts/link', 400, 'There is no such folder.');

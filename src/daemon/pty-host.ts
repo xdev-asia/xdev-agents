@@ -419,7 +419,7 @@ export class PtyHost extends EventEmitter {
     const id = request.id ?? randomUUID();
     if (!/^[A-Za-z0-9_.-]{1,80}$/.test(id)) throw new Error('A terminal id has 1 to 80 letters, digits, dots, dashes, or underscores.');
     if (this.terminals.has(id)) throw new Error(`A terminal ${id} is open already.`);
-    if (this.terminals.size >= this.settings.maxTerminals) throw new Error(`At most ${this.settings.maxTerminals} terminals can be open.`);
+    if (this.terminals.size >= this.settings.maxTerminals) throw new Error(`At most ${this.settings.maxTerminals} terminals can be open. The setting terminals.limit allows another number.`);
     const env: Record<string, string | null> = {};
     for (const [name, value] of Object.entries(request.env ?? {})) if (typeof value === 'string' || value === null) env[name] = value;
     const args = Array.isArray(request.shellArgs) ? request.shellArgs.filter((arg): arg is string => typeof arg === 'string') : [];

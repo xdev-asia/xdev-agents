@@ -13,13 +13,15 @@ import { terminalProfileId, terminalProviders, validTerminalProfileName, type Te
 import { hasClaudeConversation, sessionArguments } from '../terminal-restore';
 import { isTrusted, type DaemonAccounts } from './accounts';
 import {
-  AgentsError, limits, type Agent, type AgentEvent, type AgentEvents, type AgentsApi, type AgentsEvent, type AgentStatus, type AgentTools,
-  type MessageSender, type Observed, type PublicAgent, type Worktrees
+  AgentsError, limits, modelName, type Agent, type AgentEvent, type AgentEvents, type AgentsApi, type AgentsEvent, type AgentStatus, type AgentTools,
+  type CommandRun, type MessageSender, type Observed, type PublicAgent, type RunOutput, type Worktrees
 } from './agent-types';
+import type { CommandRuns } from './command-runs';
 import { writePrivateFile } from './private-file';
 import type { DaemonProjects } from './projects';
 import { processAlive } from './pty-client';
 import type { TerminalExit } from './pty-protocol';
+import type { SignIns } from './sign-ins';
 import type { DaemonTerminals, TerminalsEvent } from './terminals';
 
 export const agentsFile = join('state', 'agents.json');
@@ -34,13 +36,17 @@ export interface LaunchFiles {
 export interface DaemonAgentsOptions {
   dataFolder: string;
   accounts: Pick<DaemonAccounts, 'find' | 'launch' | 'look'>;
-  projects: Pick<DaemonProjects, 'known'>;
+  projects: Pick<DaemonProjects, 'known' | 'commandsOf'>;
   /** Without it (a daemon with no pty host) agents are kept but none starts. */
   terminals?: Pick<DaemonTerminals, 'list' | 'close' | 'envOf'>;
   worktrees: Worktrees;
+  /** What prepares a new worktree. */
+  runs: Pick<CommandRuns, 'run' | 'last' | 'active' | 'stop' | 'forget' | 'output'>;
   events: AgentEvents;
   tools?: Pick<AgentTools, 'configFor' | 'lost' | 'revoke'>;
   sender?: Pick<MessageSender, 'hold' | 'silent' | 'forget'>;
+  /** Whether the CLI of an account says that it is signed in. */
+  signIns?: Pick<SignIns, 'look' | 'signedOut'>;
   launchFiles?: (agent: Agent, capture: Capture | undefined) => LaunchFiles | Promise<LaunchFiles>;
   log(line: string): void;
   now?: () => number;
@@ -58,10 +64,13 @@ interface Kept extends Agent {
   endedAt?: number;
   /** The session a prompt was seen in: when its conversation is not found, it is lost, and not one that never began. */
   prompted?: string;
+  /** Its worktree was not prepared yet, or not to the end: the commands of the project run before it starts. */
+  setupDue?: true;
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const accountId = /^(claude|codex|gemini):[a-f0-9-]{36}$/;
+const goodModel = (value: unknown): value is string => typeof value === 'string' && value.length <= limits.model && modelName.test(value);
 const flags = ['worktree', 'leader', 'bypass'] as const;
 
 const providerOf = (agent: Agent) => agent.account.slice(0, agent.account.indexOf(':')) as TerminalProvider;
@@ -69,7 +78,7 @@ const isClaude = (agent: Agent) => providerOf(agent) === 'claude';
 
 function keptAgent(value: unknown): Kept | undefined {
   if (!value || typeof value !== 'object') return undefined;
-  const { id, name, account, project, folder, worktree, leader, bypass, sessionId, terminal, createdAt, startedAt, endedAt, prompted } = value as Record<string, unknown>;
+  const { id, name, account, project, folder, worktree, leader, bypass, model, sessionId, terminal, createdAt, startedAt, endedAt, prompted, setupDue } = value as Record<string, unknown>;
   const text = (item: unknown) => typeof item === 'string' && item !== '';
   const optional = (item: unknown, type: string) => item === undefined || typeof item === type;
   const tree = worktree as Record<string, unknown> | null | undefined;
@@ -77,7 +86,7 @@ function keptAgent(value: unknown): Kept | undefined {
     && [project, folder].every(path => typeof path === 'string' && isAbsolute(path)) && typeof leader === 'boolean' && typeof bypass === 'boolean'
     && (tree === undefined || (!!tree && typeof tree === 'object' && [tree.repo, tree.path, tree.branch, tree.base].every(text)))
     && (sessionId === undefined || (typeof sessionId === 'string' && uuid.test(sessionId))) && optional(terminal, 'string') && optional(prompted, 'string')
-    && typeof createdAt === 'number' && optional(startedAt, 'number') && optional(endedAt, 'number');
+    && (model === undefined || goodModel(model)) && typeof createdAt === 'number' && optional(startedAt, 'number') && optional(endedAt, 'number') && (setupDue === undefined || setupDue === true);
   return good ? value as Kept : undefined;
 }
 
@@ -120,6 +129,8 @@ export class DaemonAgents implements AgentsApi {
   private readonly adding = new Map<string, { id: string; name: string; project: string }>();
   private readonly turns = new Map<string, Promise<void>>();
   private readonly starting = new Map<string, Promise<void>>();
+  /** The set-ups that wait or run: whether the agent starts when its one passed, and the end of what is done then. */
+  private readonly preparing = new Map<string, { start: boolean; over?: Promise<void> }>();
   /** The agents whose terminal is being opened, and what was heard of terminals before the answer with their id was here. */
   private readonly opening = new Set<string>();
   private readonly early = new Map<string, { exit?: TerminalExit; outputAt?: number }>();
@@ -152,7 +163,7 @@ export class DaemonAgents implements AgentsApi {
     return { agents: agents.map(agent => this.shown(agent, accounts.get(agent.account))) };
   }
 
-  add(body: Record<string, unknown>): Promise<{ agent: PublicAgent }> {
+  add(body: Record<string, unknown>): Promise<{ agent: PublicAgent; note?: string }> {
     return this.answer(async () => {
       const { accounts, projects, worktrees, dataFolder } = this.options;
       const name = checkedName(body.name);
@@ -161,6 +172,7 @@ export class DaemonAgents implements AgentsApi {
       const project = projects.known(body.project);
       const profile = await accounts.find(body.account);
       if (leader) checkLeader(profile.provider);
+      const model = body.model === undefined ? undefined : checkedModel(body.model, profile.provider);
       if (bypass && !isTrusted(dataFolder, project)) throw new AgentsError(403, 'Trust this project before an agent in it gets the bypass mode.');
       // Git runs programs that the repository names (filters) while it writes the files of a worktree.
       if (body.worktree !== false && !isTrusted(dataFolder, project)) throw new AgentsError(403, 'Trust this project before an agent in it gets a worktree.');
@@ -177,7 +189,7 @@ export class DaemonAgents implements AgentsApi {
         if (body.worktree !== false) made = await worktrees.create({ agent: id, name, project });
         agent = {
           id, name, account: terminalProfileId(profile), project, folder: made?.folder ?? project, ...(made ? { worktree: made.worktree } : {}),
-          leader, bypass, createdAt: this.now()
+          leader, bypass, ...(model === undefined ? {} : { model }), ...(made ? { setupDue: true as const } : {}), createdAt: this.now()
         };
         this.agents.set(id, agent);
         this.save();
@@ -189,30 +201,51 @@ export class DaemonAgents implements AgentsApi {
         this.adding.delete(id);
       }
       this.changed(id);
-      return this.view(agent);
+      return { ...await this.view(agent), ...(made?.note ? { note: made.note } : {}) };
     });
   }
 
   start(body: Record<string, unknown>): Promise<{ agent: PublicAgent }> {
     return this.answer(async () => {
       const agent = this.need(body.agent), { id } = agent;
+      if (body.anyway !== undefined && typeof body.anyway !== 'boolean') throw new AgentsError(400, 'anyway must be true or false.');
       if (this.going.has(agent.account)) throw new AgentsError(409, 'The account of this agent is being removed.');
       // Two starts at the same time are one.
-      let starting = this.starting.get(id);
-      if (!starting) {
-        starting = this.inTurn(id, () => this.run(id)).finally(() => this.starting.delete(id));
-        this.starting.set(id, starting);
-      }
-      await starting;
+      await (this.starting.get(id) ?? this.launch(id, () => this.begin(id, body.anyway === true)));
       return this.view(agent);
     });
   }
 
-  /** Closes the terminal; an agent that does not run stays as it is. */
+  setUp(body: Record<string, unknown>): Promise<{ agent: PublicAgent }> {
+    return this.answer(async () => {
+      const { id } = this.need(body.agent);
+      return this.inTurn(id, async () => {
+        if (this.preparing.has(id)) throw new AgentsError(409, 'The set-up of this agent runs already.');
+        const agent = await this.ready(id, 'one of its agents is set up');
+        if (!agent.worktree) throw new AgentsError(409, `${agent.name} works in the folder of the project, which is yours to set up.`);
+        const commands = this.options.projects.commandsOf(agent.project).setup;
+        if (!commands.length) throw new AgentsError(409, 'No set-up commands are set for this project.');
+        this.prepare(agent, commands, false);
+        return this.view(agent);
+      });
+    });
+  }
+
+  output(body: Record<string, unknown>): Promise<{ run?: CommandRun; output: RunOutput[] }> {
+    return this.answer(async () => {
+      const { id } = this.need(body.agent), { kind } = body;
+      if (kind !== 'setup' && kind !== 'checks') throw new AgentsError(400, 'kind must be setup or checks.');
+      const run = this.options.runs.last(id, kind);
+      return { ...(run ? { run } : {}), output: this.options.runs.output(id, kind) };
+    });
+  }
+
+  /** Ends the set-up or closes the terminal; an agent that does not run stays as it is. */
   stop(body: Record<string, unknown>): Promise<{ agent: PublicAgent }> {
     return this.answer(async () => {
       const { id } = this.need(body.agent);
       return this.inTurn(id, async () => {
+        await this.endPreparing(id);
         const agent = await this.close(id);
         return this.view(agent);
       });
@@ -222,14 +255,16 @@ export class DaemonAgents implements AgentsApi {
   change(body: Record<string, unknown>): Promise<{ agent: PublicAgent }> {
     return this.answer(async () => {
       this.need(body.agent);
-      if (body.name === undefined && body.leader === undefined) throw new AgentsError(400, 'name or leader is required.');
+      if (body.name === undefined && body.leader === undefined && body.model === undefined) throw new AgentsError(400, 'name, leader or model is required.');
       if (body.leader !== undefined && typeof body.leader !== 'boolean') throw new AgentsError(400, 'leader must be true or false.');
       await this.writable();
-      const agent = this.need(body.agent), before = { name: agent.name, leader: agent.leader };
+      const agent = this.need(body.agent), before = { name: agent.name, leader: agent.leader, model: agent.model };
       const name = body.name === undefined ? agent.name : checkedName(body.name);
       this.checkFree(name, agent.project, agent.id);
       if (body.leader) checkLeader(providerOf(agent));
-      Object.assign(agent, { name, leader: body.leader ?? agent.leader });
+      const model = body.model === undefined ? agent.model : body.model === null ? undefined : checkedModel(body.model, providerOf(agent));
+      // An undefined one is not in the file, as in an agent that never had one.
+      Object.assign(agent, { name, leader: body.leader ?? agent.leader, model });
       try {
         this.save();
       } catch (error) {
@@ -246,6 +281,9 @@ export class DaemonAgents implements AgentsApi {
       const { id } = this.need(body.agent);
       return this.inTurn(id, async () => {
         await this.writable();
+        await this.endPreparing(id);
+        // The checks run in the worktree too.
+        await this.options.runs.stop(id);
         const agent = await this.close(id), { worktree } = agent;
         await this.programEnded(agent);
         // The worktree first: when this fails the agent is still there, and the person can try again.
@@ -260,6 +298,7 @@ export class DaemonAgents implements AgentsApi {
         clearTimeout(this.quiet.get(id)?.timer);
         for (const known of [this.quiet, this.followed, this.openedAt, this.pids, this.outputs, this.notes]) known.delete(id);
         this.options.events.forget(id);
+        await this.options.runs.forget(id);
         this.options.tools?.revoke(id);
         this.options.sender?.forget(id);
         if (!this.disposed) this.onChange?.({ type: 'agent.removed', agent: id });
@@ -345,6 +384,7 @@ export class DaemonAgents implements AgentsApi {
       agent.terminal = terminal;
       this.pids.set(id, pids.get(terminal)!);
       if (terminal !== was || agent.sessionId !== sessionId) this.write();
+      this.options.signIns?.look(agent.account);
       this.changed(id);
     }
   }
@@ -398,16 +438,101 @@ export class DaemonAgents implements AgentsApi {
 
   // ---- A run
 
-  private async run(id: string): Promise<void> {
+  /** One start of an agent at a time, in its turn. */
+  private launch(id: string, work: () => Promise<void>): Promise<void> {
+    const starting = this.inTurn(id, work).finally(() => this.starting.delete(id));
+    this.starting.set(id, starting);
+    return starting;
+  }
+
+  /** The start that a person asked for: the set-up first, where one is due. */
+  private async begin(id: string, anyway: boolean): Promise<void> {
+    const preparing = this.preparing.get(id);
+    if (preparing) {
+      preparing.start = true;
+      return;
+    }
+    if (this.need(id).setupDue && !anyway) {
+      const agent = await this.ready(id), commands = this.options.projects.commandsOf(agent.project).setup;
+      if (commands.length) {
+        // Or the set-up would run for an agent that cannot start.
+        await this.profile(agent);
+        this.prepare(agent, commands, true);
+        return;
+      }
+    }
+    await this.run(id);
+  }
+
+  /** Begins the set-up of an agent that is `ready`. It goes on after the turn, so that a stop can end it. */
+  private prepare(agent: Kept, commands: readonly string[], start: boolean): void {
+    const { id, name, folder, project } = agent, { runs, dataFolder } = this.options;
+    if (runs.active(id)) throw new AgentsError(409, `The checks of ${name} run now. Stop them, or wait until they end.`);
+    if (!agent.setupDue) {
+      agent.setupDue = true;
+      this.save();
+    }
+    const entry: { start: boolean; over?: Promise<void> } = { start };
+    this.preparing.set(id, entry);
+    this.notes.delete(id);
+    entry.over = runs.run({
+      agent: id, kind: 'setup', folder, project, commands,
+      begin: () => { if (!isTrusted(dataFolder, project)) throw new AgentsError(403, 'This project is not trusted any more.'); }
+    }).then(({ state }) => this.prepared(id, entry, state === 'passed'), (error: unknown) => {
+      this.options.log(`agents: the set-up of ${name} did not begin: ${messageOf(error)}`);
+      this.prepared(id, entry, false);
+    });
+  }
+
+  private prepared(id: string, entry: { start: boolean }, passed: boolean): void {
+    this.preparing.delete(id);
+    const agent = this.agents.get(id);
+    if (this.disposed || !agent) return;
+    if (passed) {
+      delete agent.setupDue;
+      this.write();
+    }
+    this.changed(id);
+    if (!passed || !entry.start) return;
+    // Nobody waits for the answer of this start, so the page gets the reason from the agent.
+    this.launch(id, async () => {
+      if (this.going.has(agent.account)) throw new AgentsError(409, 'Its account is being removed.');
+      await this.run(id);
+    }).catch((error: unknown) => {
+      if (!this.agents.has(id) || this.disposed) return;
+      this.notes.set(id, `It did not start: ${messageOf(error)}`);
+      this.changed(id);
+    });
+  }
+
+  /** Ends the set-up of an agent, if one waits or runs, and what would come after it. */
+  private async endPreparing(id: string): Promise<void> {
+    const entry = this.preparing.get(id);
+    if (!entry) return;
+    entry.start = false;
+    await this.options.runs.stop(id, 'setup');
+    await entry.over;
+  }
+
+  private profile(agent: Kept): Promise<TerminalProfile> {
+    return gone(() => this.options.accounts.find(agent.account), `The account of ${agent.name} was removed.`);
+  }
+
+  /** The agent, when a program may run in its folder: it does not run, and the project and the folder are there and trusted. */
+  private async ready(id: string, before = 'one of its agents is started'): Promise<Kept> {
     await this.writable();
     if (!this.settled) await this.connected();
-    const agent = this.need(id), { accounts, projects, events, tools, launchFiles, dataFolder } = this.options;
+    const agent = this.need(id), { accounts, projects, dataFolder } = this.options;
     if (agent.terminal) throw new AgentsError(409, `${agent.name} runs already.`);
-    const profile = await gone(() => accounts.find(agent.account), `The account of ${agent.name} was removed.`);
     await gone(async () => projects.known(agent.project), `The project of ${agent.name} is not in the list any more: ${agent.project}`);
-    if (!isTrusted(dataFolder, agent.project)) throw new AgentsError(403, 'Trust this project before one of its agents is started.');
+    if (!isTrusted(dataFolder, agent.project)) throw new AgentsError(403, `Trust this project before ${before}.`);
     if (await accounts.look(agent.folder) !== 'folder') throw new AgentsError(409, `The folder of ${agent.name} is not there: ${agent.folder}`);
     await this.programEnded(agent);
+    return agent;
+  }
+
+  private async run(id: string): Promise<void> {
+    const agent = await this.ready(id), profile = await this.profile(agent), { accounts, events, tools, launchFiles } = this.options;
 
     const session = await this.session(agent, profile), claude = isClaude(agent), cli = terminalProviders[profile.provider].name;
     const before = { sessionId: agent.sessionId, startedAt: agent.startedAt };
@@ -439,7 +564,7 @@ export class DaemonAgents implements AgentsApi {
           }
           return {
             name: [agent.name, cli, profile.name].join(' · '), settingsFile: files?.settingsFile, env: files?.env,
-            args: [...files?.args ?? [], ...(config ? ['--mcp-config', config] : [])],
+            args: [...files?.args ?? [], ...(claude && agent.model ? ['--model', agent.model] : []), ...(config ? ['--mcp-config', config] : [])],
             session: { args: session.args, terminalId: id }
           };
         }
@@ -458,6 +583,8 @@ export class DaemonAgents implements AgentsApi {
     if (outputAt) this.outputs.set(id, outputAt);
     agent.terminal = opened.id;
     delete agent.endedAt;
+    // It passed, there was none, or the person did not want it.
+    delete agent.setupDue;
     this.pids.set(id, opened.pid);
     this.notes.delete(id);
     if (without) this.notes.set(id, 'It has no tools, so it cannot report on its tasks: they could not be started with the daemon. The log has the reason.');
@@ -472,6 +599,7 @@ export class DaemonAgents implements AgentsApi {
       throw new AgentsError(409, `${cli} ended right after the start${exit.code === undefined ? '' : ` with code ${exit.code}`}.`);
     }
     this.write();
+    this.options.signIns?.look(agent.account);
     this.changed(id);
   }
 
@@ -570,13 +698,23 @@ export class DaemonAgents implements AgentsApi {
 
   /** Each field by name, so that nothing of the session goes out. */
   private shown(agent: Kept, of: { name: string; quota?: AccountUsage } | undefined): PublicAgent {
-    const { id, name, account, project, folder, worktree, leader, bypass, terminal, createdAt } = agent, { sender, tools } = this.options;
-    const hold = terminal ? sender?.hold(id) : undefined;
+    const { id, name, account, project, folder, worktree, leader, bypass, model, terminal, createdAt, setupDue } = agent, { sender, tools, events, runs } = this.options;
+    const hold = terminal ? sender?.hold(id) : undefined, modelUsed = isClaude(agent) ? events.observed(id).model : undefined;
+    const setup = runs.last(id, 'setup'), checks = runs.last(id, 'checks');
     return {
-      id, name, account, project, folder, ...(worktree ? { worktree: { ...worktree } } : {}), leader, bypass, ...(terminal ? { terminal } : {}), createdAt,
+      id, name, account, project, folder, ...(worktree ? { worktree: { ...worktree } } : {}), leader, bypass, ...(model ? { model } : {}), ...(terminal ? { terminal } : {}), createdAt,
       status: this.status(id), provider: providerOf(agent), ...(of ? { accountName: of.name } : {}), ...(of?.quota ? { quota: of.quota } : {}),
-      ...(hold ? { hold } : {}), ...(terminal && isClaude(agent) && tools?.lost(id) ? { toolsLost: true } : {})
+      ...(hold ? { hold } : {}), ...(terminal && isClaude(agent) && tools?.lost(id) ? { toolsLost: true } : {}),
+      ...(this.signedOut(agent) ? { signedOut: true } : {}), ...(modelUsed ? { modelUsed } : {}),
+      ...(setup ? { setup: { ...setup, ...(setupDue ? { due: true as const } : {}) } } : {}), ...(checks ? { checks } : {})
     };
+  }
+
+  /** What the agent does in this run counts more than the word of its CLI: a project can have another kind of sign-in in its settings. */
+  private signedOut(agent: Kept): boolean {
+    if (!agent.terminal || !this.options.signIns?.signedOut(agent.account)) return false;
+    const { state } = this.status(agent.id);
+    return state === 'unknown' || (state === 'idle' && this.options.events.observed(agent.id).ended !== 'answer');
   }
 
   /** One view at a time for an agent, so an older one never comes after a newer one. */
@@ -701,6 +839,12 @@ async function gone<T>(look: () => Promise<T>, message: string): Promise<T> {
 function checkedName(value: unknown): string {
   if (typeof value !== 'string' || !validTerminalProfileName(value.trim())) throw new AgentsError(400, 'name must be 1 to 80 characters on one line.');
   return value.trim();
+}
+
+function checkedModel(value: unknown, provider: TerminalProvider): string {
+  if (!goodModel(value)) throw new AgentsError(400, `model must begin with a letter or a digit and have at most ${limits.model} characters, without spaces and quotes.`);
+  if (provider !== 'claude') throw new AgentsError(400, `Only a Claude Code agent can have a model here, not one of ${terminalProviders[provider].name}.`);
+  return value;
 }
 
 function checkLeader(provider: TerminalProvider): void {

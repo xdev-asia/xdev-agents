@@ -6,7 +6,7 @@ const { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 const { request } = require('node:http');
 const { tmpdir } = require('node:os');
 const { basename, join, sep } = require('node:path');
-const { test, describe } = require('node:test');
+const { test, describe, after } = require('node:test');
 
 const harness = require(join(__dirname, '..', 'e2e', 'pty-harness.cjs'));
 const { waitUntil, client } = harness;
@@ -77,6 +77,10 @@ function shell(port, secret) {
 }
 
 const folder = () => mkdtempSync(join(tmpdir(), 'xdev-daemon-accounts-'));
+// A home folder without sign-ins, for this process and what it starts.
+const homeOfTests = folder(), savedHome = Object.fromEntries(['HOME', 'USERPROFILE'].map(name => [name, process.env[name]]));
+for (const name of Object.keys(savedHome)) process.env[name] = homeOfTests;
+after(() => { for (const [name, value] of Object.entries(savedHome)) if (value === undefined) delete process.env[name]; else process.env[name] = value; remove(homeOfTests); });
 
 /** Best effort: on Windows a CLI that is still ending keeps its folder. */
 function remove(path) {
@@ -100,6 +104,12 @@ function fakeCli(directory, name) {
   writeFileSync(file, `#!/bin/sh\nexec "${process.execPath}" "${script}" echo "$@"\n`);
   chmodSync(file, 0o755);
   return file;
+}
+
+/** A daemon without a pty host, for which this computer has no Claude Code: it would be asked whether the account is signed in. */
+async function bare(data) {
+  await new DaemonSettings({ dataFolder: data }).set('claudeExecutable', join(data, 'no-claude'));
+  return startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
 }
 
 /** A daemon with the data folder, a fake claude, codex, and no gemini; `terminalsPerAccount` set when given. */
@@ -155,7 +165,7 @@ describe('isTrusted (trust.json, written by the Projects page)', () => {
 describe('the Accounts API', () => {
   test('every account route needs the session secret', { timeout: 60_000 }, async () => {
     const data = folder();
-    const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
+    const daemon = await bare(data);
     try {
       const origin = `http://127.0.0.1:${daemon.port}`;
       for (const [method, path] of [['GET', '/api/accounts'], ['POST', '/api/accounts/add'], ['POST', '/api/accounts/link'], ['POST', '/api/accounts/rename'], ['POST', '/api/accounts/remove'], ['POST', '/api/accounts/open']]) {
@@ -172,7 +182,7 @@ describe('the Accounts API', () => {
 
   test('links a sign-in folder of this computer, says so in the list without its path, and leaves it there when the account goes', { timeout: 60_000 }, async () => {
     const data = folder(), own = folder();
-    const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
+    const daemon = await bare(data);
     try {
       const page = shell(daemon.port, (await signIn(daemon.port, readFileSync(join(data, 'daemon.key')))).secret);
       writeFileSync(join(own, '.credentials.json'), '{}');
@@ -194,7 +204,7 @@ describe('the Accounts API', () => {
 
   test('lists the accounts of claude, codex, and gemini in the folders of TerminalProfiles; a Claude account shows the quota of its sample file; add, rename, and remove change those folders', { timeout: 60_000 }, async () => {
     const data = folder();
-    const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
+    const daemon = await bare(data);
     try {
       const page = shell(daemon.port, (await signIn(daemon.port, readFileSync(join(data, 'daemon.key')))).secret);
       assert.deepEqual((await page.accounts()).json, { accounts: [] });
@@ -247,7 +257,7 @@ describe('the Accounts API', () => {
 
   test('bad input is 400, an unknown account is 404, and nothing changes', { timeout: 60_000 }, async () => {
     const data = folder();
-    const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
+    const daemon = await bare(data);
     try {
       const page = shell(daemon.port, (await signIn(daemon.port, readFileSync(join(data, 'daemon.key')))).secret);
       const account = (await page.add('claude', 'One')).json.id;
@@ -273,7 +283,7 @@ describe('the Accounts API', () => {
 
   test('a daemon without a pty host lists and manages accounts but cannot open a terminal (503)', { timeout: 60_000 }, async () => {
     const data = folder();
-    const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
+    const daemon = await bare(data);
     try {
       const page = shell(daemon.port, (await signIn(daemon.port, readFileSync(join(data, 'daemon.key')))).secret);
       const account = (await page.add('claude', 'One')).json.id;

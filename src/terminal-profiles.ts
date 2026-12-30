@@ -179,10 +179,8 @@ export class TerminalProfiles {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const accounts = await realpath(this.root);
     if (isWithin(real, accounts) || isWithin(accounts, real)) throw new LinkError(`${given} belongs to the accounts of this app: choose the folder of a CLI.`);
-    for (const other of await this.list(provider)) {
-      if (!other.linked || !(samePath(other.configDir, given) || samePath(await realFolder(other.configDir) ?? '', real))) continue;
-      throw new LinkError(`${given} is linked already, by the account ${other.name}.`, true);
-    }
+    const other = await this.linkedTo(provider, given, real);
+    if (other) throw new LinkError(`${given} is linked already, by the account ${other.name}.`, true);
     // The CLI's own folder is kept under its usual path, by which `terminalProfileEnv` knows it, also when the person gave another way to it.
     const standard = standardFolder(provider);
     const manifest: Manifest = { name: label, createdAt: Date.now(), path: samePath(await realFolder(standard) ?? '', real) ? standard : given };
@@ -190,6 +188,20 @@ export class TerminalProfiles {
     await mkdir(folder, { recursive: true, mode: 0o700 });
     await writeFile(join(folder, manifestName), JSON.stringify(manifest), { mode: 0o600, flag: 'wx' });
     return profileOf(provider, folder, manifest);
+  }
+
+  /** The account that uses this folder, in whatever way the path of either is written. */
+  private async linkedTo(provider: TerminalProvider, path: string, real: string): Promise<TerminalProfile | undefined> {
+    for (const other of await this.list(provider)) {
+      if (other.linked && (samePath(other.configDir, path) || samePath(await realFolder(other.configDir) ?? '', real))) return other;
+    }
+    return undefined;
+  }
+
+  /** Whether the CLI's own folder, such as `~/.claude`, is there and no account uses it yet. */
+  async offersOwn(provider: TerminalProvider): Promise<boolean> {
+    const own = standardFolder(provider), real = await realFolder(own);
+    return real !== undefined && !await this.linkedTo(provider, own, real);
   }
 
   async rename(profile: TerminalProfile, name: string): Promise<void> {

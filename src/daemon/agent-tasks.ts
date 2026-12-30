@@ -21,6 +21,8 @@ export interface AgentTasksOptions {
   sender: MessageSender;
   /** The path of a project as projects.json has it; throws, with a `status`, for one that is not known (`DaemonProjects.known`). */
   knownProject(path: unknown): string;
+  /** A line for the end of the next task of an agent, such as that there is something new in the shared memory. It is not part of the task. */
+  news?(agent: string): string | undefined;
   log?(line: string): void;
   now?(): number;
   id?(): string;
@@ -331,18 +333,18 @@ export class AgentTasks implements TasksApi {
     try {
       if (!this.options.agents.find(agent) || (state ?? this.options.agents.status(agent).state) !== 'idle' || this.open(agent).length) return;
       const task = this.tasks.find(item => item.agent === agent && item.column === 'todo');
-      if (task) this.post(task, agentText(task), () => 'doing');
+      if (task) this.post(task, agentText(task), () => 'doing', this.options.news?.(agent));
     } catch (error) {
       this.failed(error);
     }
   }
 
   /** Adds a message to a task and gives it to the sender, once it is in the file. */
-  private post(task: AgentTask, text: string, column: (task: AgentTask) => TaskColumn): void {
+  private post(task: AgentTask, text: string, column: (task: AgentTask) => TaskColumn, news?: string): void {
     const message: TaskMessage = { id: this.id(), text, at: this.now(), state: 'waiting' };
     const next = this.changed(task, { messages: [...task.messages, message], dropped: undefined });
     this.keep([{ ...next, column: column(next) }]);
-    if (this.started) this.options.sender.send(task.agent!, { id: message.id, text });
+    if (this.started) this.options.sender.send(task.agent!, { id: message.id, text: news ? `${text}\n\n${news}` : text });
   }
 
   // ---- Finding and checking

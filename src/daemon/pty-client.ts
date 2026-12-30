@@ -70,6 +70,12 @@ export function processAlive(pid: number): boolean {
   }
 }
 
+/** Whether this process ends within `ms`. */
+async function ends(pid: number, ms: number): Promise<boolean> {
+  for (const end = Date.now() + ms; processAlive(pid); await new Promise(resolve => setTimeout(resolve, 25))) if (Date.now() > end) return false;
+  return true;
+}
+
 /** ptyhost.json of the data folder; a file whose process is gone is stale and removed. */
 export function findPtyHost(dataFolder: string): PtyHostRecord | undefined {
   const file = join(dataFolder, ptyHostFile);
@@ -297,7 +303,7 @@ export class PtyHostClient extends EventEmitter {
  * recorded port where nothing listens (ECONNREFUSED: the process id was reused by another program) is replaced. Any other
  * failure (a squatter that cannot prove itself, another protocol, a handshake that timed out, another status, a reset) fails
  * the call and keeps the running pty host and its record, so a second pty host never starts beside a busy one; the caller
- * tries again later.
+ * tries again later. A pty host that is just ending resets the connection too: when its process is gone within 2 s, the next one starts.
  */
 export async function ensurePtyHost(options: { dataFolder: string; key: Buffer; daemonPort: number; script?: string; args?: string[]; timeoutMs?: number }): Promise<PtyHostClient> {
   const known = findPtyHost(options.dataFolder);
@@ -305,7 +311,9 @@ export async function ensurePtyHost(options: { dataFolder: string; key: Buffer; 
     try {
       return await PtyHostClient.connect({ port: known.port, key: options.key, daemonPort: options.daemonPort, timeoutMs: options.timeoutMs });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ECONNREFUSED') throw error;
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ECONNRESET' && await ends(known.pid, Math.min(2_000, options.timeoutMs ?? 2_000))) return ensurePtyHost(options);
+      if (code !== 'ECONNREFUSED') throw error;
       try {
         unlinkSync(join(options.dataFolder, ptyHostFile));
       } catch {

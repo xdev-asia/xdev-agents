@@ -8,7 +8,8 @@ import { logCrashes } from './crash-log';
 import { createDaemonServer, type DaemonServer } from './http';
 import { bootFile, daemonFile, lockFile, makeDataFolder, type DaemonInfo } from './paths';
 import { DaemonProjects } from './projects';
-import { DaemonSettings } from './settings';
+import { DaemonSettings, terminalLimitKey } from './settings';
+import { askClaude, SignIns } from './sign-ins';
 import { DaemonTerminals } from './terminals';
 
 /** The daemon process: one per user per computer, a lock file and a port file in the data folder. */
@@ -167,6 +168,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   let server: DaemonServer | undefined;
   let terminals: DaemonTerminals | undefined;
   let parts: AgentParts | undefined;
+  let checks: SignIns | undefined;
   try {
     const key = loadOrCreateKey(data);
     const sessions = new Sessions(join(data, sessionsFile), { log, ...(options.now ? { now: options.now } : {}) });
@@ -176,12 +178,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const chosen = settings.terminalPort() ?? (options.port === 0 ? 0 : undefined);
       return chosen === undefined ? { port: defaultTerminalPort, orFree: true } : { port: chosen };
     };
-    if (options.ptyHost !== false) terminals = new DaemonTerminals({ dataFolder: data, key, log, hostPort, ...(options.ptyHost ?? {}) });
+    if (options.ptyHost !== false) terminals = new DaemonTerminals({ dataFolder: data, key, log, hostPort, hostSettings: () => ({ maxTerminals: settings.get(terminalLimitKey) }), ...(options.ptyHost ?? {}) });
+    settings.onChange = key => { if (key === terminalLimitKey) void terminals?.settingsChanged(); };
     let finish!: () => void;
     const stopped = new Promise<void>(resolve => { finish = resolve; });
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= (async () => {
       await parts?.dispose();
+      await checks?.dispose();
       // The control connection closes; the pty host and its terminals keep running.
       await terminals?.dispose();
       await server!.close();
@@ -193,12 +197,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     })());
     const mediaFolder = options.mediaFolder ?? join(__dirname, '..', '..', 'media');
     const projects = new DaemonProjects({ dataFolder: data });
-    const accounts = new DaemonAccounts({ dataFolder: data, mediaFolder, settings, terminals });
+    const signIns = checks = new SignIns({ ask: askClaude(settings, path => accounts.look(path)), find: account => accounts.find(account), now: options.now });
+    const accounts: DaemonAccounts = new DaemonAccounts({ dataFolder: data, mediaFolder, settings, terminals, signIns });
     const made = parts = new AgentParts({
-      dataFolder: data, mediaFolder, version, accounts, projects, terminals, log, now: options.now, tell: event => server?.sockets.broadcast('events', event)
+      dataFolder: data, mediaFolder, version, accounts, projects, terminals, signIns, log, now: options.now, tell: event => server?.sockets.broadcast('events', event)
     });
     const context = {
-      port: 0, key, version, sessions, log, terminals, accounts, projects, settings, agents: parts.agents, tasks: parts.tasks, sender: parts.sender,
+      port: 0, key, version, sessions, log, terminals, accounts, projects, settings, agents: parts.agents, tasks: parts.tasks, sender: parts.sender, changes: parts.changes, memory: parts.memory,
       stop: () => { void stop(); },
       ...(options.now ? { now: options.now } : {}),
       ...(options.sessionSweepMs ? { sessionSweepMs: options.sessionSweepMs } : {}),
@@ -208,6 +213,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     if (terminals) terminals.onEvent = event => {
       sockets.broadcast('events', event);
       made.agents.terminalEvent(event);
+      accounts.terminalEvent(event);
     };
     const preferred = options.port ?? defaultPort;
     let port: number;
@@ -229,6 +235,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     return { port, server, terminals, settings, accounts, projects, parts, stopped, stop };
   } catch (error) {
     await parts?.dispose().catch(() => undefined);
+    await checks?.dispose().catch(() => undefined);
     await terminals?.dispose().catch(() => undefined);
     await server?.close().catch(() => undefined);
     unlock(data);

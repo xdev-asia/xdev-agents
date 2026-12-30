@@ -24,6 +24,8 @@ Two gaps matter most. A person cannot see here what an agent changed, and has to
 
 While there is no agent, the Agents page shows one form instead of three steps on three pages: the folder of the project, what is to be done, the account, and the box "I trust the files in this folder".
 
+- The folder is typed, or chosen with **Browse…**: a list of the folders on this computer below the field, from the home folder on, where a click goes into a folder. The same field is in Add a project, in Open terminal and in Use a sign-in of this computer. (Asked for by the owner on 2026-12-29.)
+- A browser gives a page no path of a folder, so the daemon reads the names (`POST /api/folders`, with the session): names of folders only, at most 500, and hidden ones only for the folder of a sign-in, such as `.claude`, and 2 s for a folder that does not answer. The desktop app uses the same list.
 - **Start** adds and trusts the project, makes an agent in a worktree of its own, starts it and gives it the task.
 - Without an account the form offers the sign-in of this computer (`~/.claude`) when there is one, and otherwise leads to Accounts.
 - When a step fails, the form names it and keeps what was typed. What was made before it stays, and **Start** goes on from there.
@@ -83,4 +85,5 @@ A new worktree gets the files that `.worktreeinclude` in the project names and g
 5. Merge gives a merge commit in the project. With a conflict, with changes in the project's folder, or with an agent that works, the project's folder is as it was.
 6. A name of a file or a line with HTML in it is shown as text.
 7. `.worktreeinclude` copies `.env` and leaves a file that git does not ignore, and a link.
-8. The page works at 360 px and 1280 px, with the keyboard alone.
+8. A folder is chosen with the mouse alone and with the keyboard alone. A folder that cannot be read or does not answer says so and leaves the list usable.
+9. The page works at 360 px and 1280 px, with the keyboard alone.

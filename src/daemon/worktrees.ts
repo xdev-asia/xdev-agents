@@ -8,6 +8,7 @@ import { lstat, mkdir, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { AgentsError, type AgentWorktree, type Worktrees } from './agent-types';
 import { git, GitFailure, refusal as refused, type RunGit } from './git';
+import { copyIncluded, includeFile } from './worktree-include';
 
 export const worktreesFolder = 'worktrees';
 const branchPrefix = 'xdev/agent/';
@@ -23,7 +24,7 @@ export interface GitWorktreesOptions {
 }
 
 const agentId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** `git worktree remove` came with 2.17. */
 const oldest = [2, 17] as const;
 const otherWay = 'or let the agent work in the folder of the project';
@@ -41,7 +42,7 @@ export function branchFor(name: string): string {
 }
 
 /** Whether two paths lead to one folder. */
-async function sameFolder(a: string, b: string): Promise<boolean> {
+export async function sameFolder(a: string, b: string): Promise<boolean> {
   const [first, second] = await Promise.all([a, b].map(async path => {
     const real = await realpath(path);
     return process.platform === 'win32' ? real.toLowerCase() : real;
@@ -57,6 +58,8 @@ function looksLikeRepository(folder: string): boolean {
   }
 }
 
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
 /** A refusal for the person, from a git command that failed. */
 const refusal = (error: unknown, what: string): unknown => refused(error, what, otherWay);
 
@@ -69,7 +72,7 @@ export class GitWorktrees implements Worktrees {
     this.run = git({ dataFolder: options.dataFolder, program: options.git, ms: options.lookMs });
   }
 
-  async create({ agent, name, project }: { agent: string; name: string; project: string }): Promise<{ worktree: AgentWorktree; folder: string } | undefined> {
+  async create({ agent, name, project }: { agent: string; name: string; project: string }): Promise<{ worktree: AgentWorktree; folder: string; note?: string } | undefined> {
     if (typeof agent !== 'string' || !agentId.test(agent)) throw new AgentsError(400, 'The id of the agent cannot be the name of a folder.');
     const found = await this.repository(project);
     if (!found) return undefined;
@@ -88,7 +91,10 @@ export class GitWorktrees implements Worktrees {
       await this.git(top, ['update-ref', '-d', `refs/heads/${branch}`, base]).catch(() => undefined);
       throw refusal(error, 'git could not make the worktree');
     }
-    return { worktree: { repo, path, branch, base }, folder: join(path, inner) };
+    // The agent can work without these files, so nothing here takes the worktree back.
+    const note = await copyIncluded(this.run, top, path)
+      .catch((error: unknown) => `The files that ${includeFile} names could not be copied: ${error instanceof GitFailure ? messageOf(refusal(error, 'git could not compare them')) : messageOf(error)}`);
+    return { worktree: { repo, path, branch, base }, folder: join(path, inner), ...(note ? { note } : {}) };
   }
 
   async remove(worktree: AgentWorktree): Promise<{ kept: boolean }> {

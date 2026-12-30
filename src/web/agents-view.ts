@@ -6,7 +6,10 @@ import { limits, type MessageState } from '../daemon/agent-types';
 import type { AccountUsage } from '../account-usage';
 import { appName } from '../names';
 import type { AgentState, AgentTask, Provider, PublicAgent, PublicProject, TaskColumn, TaskMessage } from './api-types';
-import { duration, quotaBars, type QuotaBar } from './quota';
+import { duration, quotaBars, span, type QuotaBar } from './quota';
+import { endedAt, failure, isActive, setupState } from './runs-view';
+
+export { span };
 
 const byName = (a: { name: string }, b: { name: string }): number => a.name.localeCompare(b.name, undefined, { numeric: true });
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
@@ -53,8 +56,24 @@ export function withAsks(agents: PublicAgent[], tasks: readonly AgentTask[]): Sh
   });
 }
 
+/** It runs with an account that is not signed in and says nothing, so it asks for the sign-in. One that did report something has another way in. */
+export const asksForSignIn = (agent: PublicAgent): boolean => !!agent.signedOut && agentState(agent) === 'unknown';
+
+/** The set-up of an agent that was not started since: it runs, failed or was stopped. */
+const setupOf = (agent: PublicAgent): ReturnType<typeof setupState> => (agentState(agent) === 'stopped' ? setupState(agent) : undefined);
+
 /** The state an agent is shown and grouped with; what a message or a stop does goes by `agentState`. */
-export const shownState = (agent: ShownAgent): AgentState => (agent.asks ? 'needs' : agentState(agent));
+export function shownState(agent: ShownAgent): AgentState {
+  const setup = setupOf(agent);
+  if (setup === 'runs') return 'working';
+  return agent.asks || asksForSignIn(agent) || setup === 'failed' ? 'needs' : agentState(agent);
+}
+
+/** Since when it is in the state it is shown with. */
+const shownSince = (agent: ShownAgent): number => {
+  const setup = setupOf(agent);
+  return setup === 'runs' ? agent.setup!.at : setup === 'failed' ? endedAt(agent.setup!) : agent.status.since;
+};
 
 export interface AgentGroup { state: AgentState; title: string; agents: ShownAgent[] }
 
@@ -63,7 +82,7 @@ export function groupAgents(agents: readonly ShownAgent[]): AgentGroup[] {
   return groupTitles.map(({ state, title }) => ({
     state, title,
     agents: agents.filter(agent => shownState(agent) === state)
-      .sort((a, b) => (state === 'needs' ? a.status.since - b.status.since : Number(b.leader) - Number(a.leader)) || byName(a, b))
+      .sort((a, b) => (state === 'needs' ? shownSince(a) - shownSince(b) : Number(b.leader) - Number(a.leader)) || byName(a, b))
   })).filter(group => group.agents.length);
 }
 
@@ -74,18 +93,15 @@ export function pageTitle(agents: readonly ShownAgent[]): string {
   return waiting ? `(${waiting}) ${appName}` : appName;
 }
 
-/** `40 s`, then as `duration` in quota.ts: `3 min`, `2 h 10 min`, `1 d 2 h`. */
-export function span(ms: number): string {
-  return ms < 60_000 ? `${Math.max(0, Math.floor(ms / 1000))} s` : duration(ms);
-}
-
 const stateWords: Record<AgentState, string> = {
   needs: 'Needs you', limit: 'Limit reached', working: 'Working', unknown: 'State unknown', idle: 'Idle', stopped: 'Stopped'
 };
 
 /** The state in words and how long it lasts. Of a Codex or Gemini agent that runs only the last output is known. */
 export function stateLine(agent: ShownAgent, now: number): { word: string; time?: string } {
-  const { since, outputAt, resetsAt } = agent.status, state = shownState(agent);
+  const { outputAt, resetsAt } = agent.status, since = shownSince(agent), state = shownState(agent);
+  if (setupOf(agent) === 'runs') return { word: 'Getting ready', time: span(now - since) };
+  if (asksForSignIn(agent)) return { word: 'Not signed in', ...(since > 0 ? { time: span(now - since) } : {}) };
   if (state === 'unknown') {
     const output = outputAt ? `output ${span(now - outputAt)} ago` : undefined;
     if (agent.provider !== 'claude') return { word: output ? `O${output.slice(1)}` : 'Running' };
@@ -138,8 +154,22 @@ export function taskSince(task: AgentTask, agent: PublicAgent | undefined, tasks
   }
 }
 
+const signInWords = (agent: PublicAgent): string => `${agent.accountName ?? 'Its account'} is not signed in. Sign in in its terminal.`;
+
+/** What there is to say of the set-up of an agent that was not started since. */
+export function setupWords(agent: PublicAgent): string {
+  const { setup } = agent;
+  switch (setup && setupOf(agent)) {
+    case 'runs': return oneLine(setup!.commands.find(command => command.state === 'running')?.text ?? (setup!.state === 'waiting' ? 'Waits for the commands of other agents' : ''));
+    case 'failed': return failure(setup!);
+    case 'stopped': return `The set-up was stopped${setup!.why ? `: ${setup!.why}` : ''}`;
+    default: return '';
+  }
+}
+
 /** What the daemon noted of an agent that neither works nor asks: how it ended, that its conversation is a new one, or its limit. */
 export function agentNote(agent: PublicAgent): string {
+  if (asksForSignIn(agent)) return signInWords(agent);
   const state = agentState(agent);
   return state === 'needs' || state === 'working' ? '' : oneLine(agent.status.detail ?? '');
 }
@@ -147,11 +177,19 @@ export function agentNote(agent: PublicAgent): string {
 /** What the agent does or asks, or what waits for it, in one line; empty when there is nothing to say. */
 export function agentDetail(agent: ShownAgent, tasks: readonly AgentTask[]): string {
   const state = agentState(agent), detail = oneLine(agent.status.detail ?? '');
+  if (asksForSignIn(agent)) return signInWords(agent);
   if (agent.asks) return agent.asks.text;
+  const setup = setupOf(agent);
+  if (setup === 'runs' || setup === 'failed') return setupWords(agent);
   const own = (column: TaskColumn) => tasks.filter(task => task.agent === agent.id && task.column === column);
   if (state === 'needs') return detail || 'It asks something in its terminal.';
   if (state === 'working' || state === 'limit') return (turnTask(agent, tasks) ?? own('doing')[0] ?? own('needs')[0])?.title ?? detail;
   if (state === 'stopped' && detail) return detail;
+  if (setup) return setupWords(agent);
+  if (state === 'idle' && isActive(agent.checks)) {
+    const running = agent.checks!.commands.find(command => command.state === 'running');
+    return running ? `Its checks run: ${oneLine(running.text)}` : 'Its checks wait for other commands';
+  }
   if (tasks.some(task => task.agent === agent.id && holdsBack(task))) return 'A message did not arrive: its tasks wait for you';
   if (state === 'idle' && agent.hold) {
     const waiting = waitingMessages(agent, tasks);
@@ -288,6 +326,9 @@ export function draftTarget({ text, target }: Draft, agent: ShownAgent, tasks: r
   return { target: begun, instead: now, title: `This reply is for “${begun.title}”`, note: [closed, other].filter(Boolean).join(' ') };
 }
 
+/** The draft once its text was changed to `text`: one that was begun keeps its task, a new one is for `now` (null: a new task). */
+export const typedDraft = (begun: Draft, text: string, now?: string | null): Draft => ({ text, target: begun.text && begun.target !== undefined ? begun.target : now });
+
 /** What stays in the field once `sent` is on its way: what was typed after it. A text that was changed meanwhile stays whole. */
 export const unsent = (text: string, sent: string): string => (text.startsWith(sent) ? text.slice(sent.length) : text);
 
@@ -314,6 +355,7 @@ export function textProblem(text: string): string | undefined {
 export function waitingHint(agent: PublicAgent): string {
   const { name } = agent, state = agentState(agent);
   if (agent.accountName === undefined && state === 'stopped') return `${name} cannot be started any more, so it does not go out.`;
+  if (agent.hold === 'checks') return `It goes out when the checks of ${name} are over.`;
   if (agent.hold) return `It is held back: open ${name} to see why.`;
   if (state === 'limit') return `${name} is at its usage limit. Once that has reset, go on in its terminal, or stop ${name} and start it: then it goes out.`;
   return `It goes out when ${name} is idle.`;
@@ -336,12 +378,17 @@ export function messageWords(state: MessageState, agent: string, { waits, blocks
 
 /** What happens to a message that is written now; empty when it goes out at once. */
 export function sendHint(agent: PublicAgent): string {
+  if (asksForSignIn(agent)) return `${agent.name} asks for a sign-in in its terminal. A message goes out after that.`;
   switch (agentState(agent)) {
     case 'needs': return `${agent.name} asks something. Answer it in the terminal; a message goes out after that.`;
     // The daemon hears of the end of a limit only by the next prompt or the next start.
     case 'limit': return `The usage limit of its account is reached, and this state does not end by itself. Once the limit has reset, go on in its terminal, or stop ${agent.name} and start it: a message goes out after that.`;
     case 'working': return `${agent.name} works. A message goes out when it is done with this turn.`;
-    case 'stopped': return `${agent.name} is stopped. A message goes out when it was started and is idle.`;
+    case 'stopped': {
+      const setup = setupOf(agent);
+      if (setup === 'runs') return `${agent.name} gets ready. A message goes out when that is done and it is idle.`;
+      return `${setup === 'failed' ? `The set-up of ${agent.name} failed` : `${agent.name} is stopped`}. A message goes out when it was started and is idle.`;
+    }
     case 'unknown': return `${agent.name} did not say what it does. A message goes out when it reports that it is idle.`;
     case 'idle': return '';
   }
@@ -350,6 +397,9 @@ export function sendHint(agent: PublicAgent): string {
 /** Why messages wait although the agent is idle, and what Send now does: Enter also sends what stands in the field. `waiting`: how many wait. */
 export function holdNotice({ hold, name }: PublicAgent, waiting: number): { title: string; text: string; release: boolean } | undefined {
   if (!hold) return undefined;
+  if (hold === 'checks') {
+    return { title: waiting ? 'Messages wait' : 'A message would wait', text: `The checks of ${name} run on its files. ${waiting ? 'The messages go' : 'A message goes'} out when they are over.`, release: false };
+  }
   const why = hold === 'typed' ? `Someone may have typed in the terminal, and the text may stand in the input field of ${name}.` : `A message that was not sent may stand in the input field of ${name}.`;
   // What the person typed and did not send is not sent from here while no message waits behind it.
   if (hold === 'typed' && !waiting) return { title: 'A message would wait', text: `${why} Send it or clear it there first.`, release: false };

@@ -134,6 +134,8 @@ interface Line {
   /** The idle time in which Enter was pressed last. Nothing else is sent in it. */
   spent?: number;
   looking: boolean;
+  /** Something else uses the folder of the agent: nothing is sent, whatever the person says. */
+  paused: boolean;
   told?: Hold;
   toldSilent: boolean;
   /** What the terminal host was told last. */
@@ -211,7 +213,24 @@ export class AgentSender implements MessageSender {
     const line = this.lines.get(agent);
     if (!line) return this.options.reportsTyping() ? undefined : 'typed';
     this.found(line, this.options.events.observed(agent));
-    return this.holdOf(line);
+    return line.paused ? 'checks' : this.holdOf(line);
+  }
+
+  pause(agent: string): boolean {
+    const line = this.line(agent);
+    // Its Enter may come any moment, or was pressed and the turn is not known yet.
+    if (this.disposed || line.flight) return false;
+    line.paused = true;
+    this.tell(agent, line);
+    return true;
+  }
+
+  resume(agent: string): void {
+    const line = this.lines.get(agent);
+    if (!line?.paused || this.disposed) return;
+    line.paused = false;
+    this.pump(agent, line);
+    this.tell(agent, line);
   }
 
   /** Whether nothing was heard of the agent since an Enter that is more than 10 s ago. Its state is not known then, whatever the events say. */
@@ -324,7 +343,7 @@ export class AgentSender implements MessageSender {
       this.lines.set(agent, line = {
         waiting: [], dialogs: [], clearedAt: never, enterAt: never, aheadAt: never, keptFrom: never, interruptAt: never,
         promptAt: never, toldAt: never, foundAt: never, heardAt: never,
-        pass: false, looking: false, toldSilent: false
+        pass: false, looking: false, paused: false, toldSilent: false
       });
     }
     return line;
@@ -469,7 +488,7 @@ export class AgentSender implements MessageSender {
   /** Tells of the hold and of the silence when they changed, and the terminal host of what the keys mean. */
   private tell(agent: string, line: Line): void {
     if (this.lines.get(agent) !== line) return;
-    const hold = this.holdOf(line), silent = line.silentSince !== undefined;
+    const hold = line.paused ? 'checks' : this.holdOf(line), silent = line.silentSince !== undefined;
     const changed = { hold: hold !== line.told, silent: silent !== line.toldSilent };
     line.told = hold;
     line.toldSilent = silent;
@@ -529,7 +548,7 @@ export class AgentSender implements MessageSender {
 
   /** Sends the next thing, when there is one and nothing speaks against it. */
   private pump(agent: string, line: Line): void {
-    const due = () => this.lines.get(agent) === line && !line.looking && !line.flight && line.silentSince === undefined && !this.holdOf(line)
+    const due = () => this.lines.get(agent) === line && !line.paused && !line.looking && !line.flight && line.silentSince === undefined && !this.holdOf(line)
       && (!!line.left?.go || !!line.waiting.length);
     const before = this.options.events.observed(agent);
     this.found(line, before);

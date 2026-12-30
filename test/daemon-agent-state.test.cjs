@@ -1,7 +1,7 @@
 // What an agent is doing (src/daemon/agent-state.ts): the table of part 2 of the spec, on recorded runs and on what can go wrong in it.
 const assert = require('node:assert/strict');
 const { test, describe } = require('node:test');
-const { maxEventLine, nextObserved, parseAgentEvent } = require('../dist/daemon/agent-state.js');
+const { maxEventLine, nextObserved, observedOf, parseAgentEvent } = require('../dist/daemon/agent-state.js');
 const { recordedLines } = require('./agent-hook-lines.cjs');
 
 const nothing = { state: 'unknown', since: 0 };
@@ -105,6 +105,17 @@ describe('the end of a turn', () => {
     assert.equal(states([start(), prompt(), stop({ background: ['shell:b1', 'monitor:m1'] })]).at(-1), 'idle');
     assert.equal(states([start(), prompt(), stop({ background: ['workflow:w1'] })]).at(-1), 'working');
     assert.equal(states([start(), prompt(), event('Stop')]).at(-1), 'idle', 'an older Claude Code does not say');
+  });
+
+  test('the model of the last turn stays until another one ends, and that of a subagent is none of it', () => {
+    const seen = run([
+      start(), prompt(), stop({ model: 'claude-opus-5-6' }), prompt(), stop({ agent: 'sub', model: 'claude-haiku-5-5' }), stop(), prompt(),
+      event('StopFailure', { type: 'model_not_found', last: 'There is an issue', model: 'no-such-model' }), event('SessionEnd', { type: 'other' })
+    ]);
+    assert.deepEqual(seen.map(({ model }) => model), [undefined, undefined, 'claude-opus-5-6', 'claude-opus-5-6', 'claude-opus-5-6', 'claude-opus-5-6', 'claude-opus-5-6', 'no-such-model', 'no-such-model']);
+    assert.equal(observedOf(seen.at(-1)).model, 'no-such-model');
+    assert.equal(parseAgentEvent(JSON.stringify({ at: 1, event: 'Stop', model: ` a\n${'b'.repeat(300)}` })).model, `a ${'b'.repeat(98)}`);
+    assert.equal('model' in parseAgentEvent(JSON.stringify({ at: 1, event: 'Stop', model: 5 })), false);
   });
 
   test('a rate limit is a limit, another error ends the turn', () => {

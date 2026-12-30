@@ -211,6 +211,7 @@ function stage({ hookMs = 0, pollMs = 5, writeMs = 0, arriveMs = 0, reports = tr
     toldAt = -Infinity;
     const written = !(s.reports && input && (input.at > after || (before && input.at === after)));
     if (written) {
+      if (s.paused) s.violations.push(`${JSON.stringify(data)} was written while the checks ran`);
       if (s.said() !== 'idle') s.violations.push(`${JSON.stringify(data)} was written while the events said ${s.said()}`);
       const last = s.writes.findLast(item => item.data === '\r');
       if (last && !program.lines.some(line => line.at >= last.at && line.at <= clock.time)) s.violations.push(`${JSON.stringify(data)} was written although nothing was heard since the last Enter`);
@@ -252,6 +253,7 @@ function stage({ hookMs = 0, pollMs = 5, writeMs = 0, arriveMs = 0, reports = tr
     busyUntil = 0;
     await clock.pass(downMs);
     s.down = false;
+    s.paused = false;
     s.start();
     for (const key of Object.keys(observed)) delete observed[key];
     Object.assign(observed, { state: 'unknown', since: 0 });
@@ -280,6 +282,9 @@ function stage({ hookMs = 0, pollMs = 5, writeMs = 0, arriveMs = 0, reports = tr
     await clock.pass(program.hookMs + 1);
   };
   const poll = () => { if (!s.broken && !s.down) refresh(); timer(pollMs, poll); };
+  /** The checks of the agent begin, when the sender lets them, and end. */
+  s.pause = () => (s.paused = s.sender.pause('a'));
+  s.resume = () => { s.paused = false; s.sender.resume('a'); };
   s.start();
   poll();
   if (idle) program.start();
@@ -400,6 +405,58 @@ describe('sending into an idle agent', () => {
     s.program.endTurn();
     await s.pass(500);
     assert.deepEqual(s.program.prompts, ['text of m1', 'text of m3']);
+  });
+});
+
+describe('while the checks of an agent run', () => {
+  test('no key goes out, by Send now neither, and what waited goes out afterwards, one after the other', async () => {
+    const s = await ready();
+    assert.equal(s.pause(), true);
+    assert.equal(s.sender.hold('a'), 'checks');
+    for (const id of ['m1', 'm2']) s.send(id);
+    s.sender.sendNow('a');
+    s.sender.hostChanged();
+    s.key('x');
+    s.key('\r');
+    await s.pass(2_000);
+    s.program.endTurn();
+    await s.pass(60_000);
+    assert.deepEqual([s.writes, s.observed.state, s.sender.hold('a')], [[], 'idle', 'checks']);
+    s.resume();
+    await s.pass(500);
+    assert.equal(s.program.prompts.at(-1), 'text of m1');
+    s.program.endTurn();
+    await s.pass(500);
+    assert.equal(s.program.prompts.at(-1), 'text of m2');
+    assert.deepEqual([s.violations, s.sender.hold('a'), s.holds], [[], undefined, ['checks', undefined]]);
+  });
+
+  test('they do not begin while a message is on its way, until its prompt was seen or it was given up', async () => {
+    const s = await ready({ hookMs: 400 });
+    s.send('m1');
+    assert.equal(s.pause(), false, 'pasted');
+    await s.pass(settleMs + 5);
+    assert.deepEqual([s.observed.state, s.pause()], ['idle', false], 'the Enter was pressed, and the hook has not reported yet');
+    await s.pass(1_000);
+    s.program.endTurn();
+    await s.pass(1_000);
+    assert.deepEqual([s.messages.at(-1), s.pause(), s.sender.hold('a')], ['m1 delivered', true, 'checks']);
+  });
+
+  test('text that a person typed is still held when they are over; another agent is not touched', async () => {
+    const s = await ready();
+    s.key('x');
+    s.pause();
+    s.send('m1');
+    assert.equal(s.sender.hold('b'), undefined);
+    await s.pass(2_000);
+    s.resume();
+    await s.pass(2_000);
+    assert.deepEqual([s.sender.hold('a'), s.writes], ['typed', []]);
+    s.sender.resume('nobody');
+    s.pause();
+    s.sender.forget('a');
+    assert.equal(s.sender.hold('a'), undefined, 'gone with the agent');
   });
 });
 
@@ -1936,7 +1993,7 @@ function random(seed) {
 test('over many orders of events: no key outside idle as far as the events said, never two messages in one prompt, never one twice, and nothing gets stuck', { timeout: 60_000 }, async t => {
   // More of them with SEEDS=5000, after a change of the rules.
   const seeds = Number(process.env.SEEDS ?? 250);
-  const totals = { prompts: 0, withheld: 0, notDelivered: 0, delivered: 0, accidents: 0, sendNow: 0, silent: 0, unheard: 0, keptBack: 0, restarts: 0 };
+  const totals = { prompts: 0, withheld: 0, notDelivered: 0, delivered: 0, accidents: 0, sendNow: 0, silent: 0, unheard: 0, keptBack: 0, restarts: 0, checks: 0 };
   for (let seed = 1; seed <= seeds; seed++) {
     const roll = random(seed);
     const pick = list => list[Math.floor(roll() * list.length)];
@@ -1993,6 +2050,7 @@ test('over many orders of events: no key outside idle as far as the events said,
         if (program.screen === 'idle') s.key(pick(['x', 'mine', '\r', '\x15']));
         if (roll() < 0.5) actions.send();
       },
+      checks: () => { if (s.paused) s.resume(); else if (s.pause()) totals.checks++; },
       daemon: async () => {
         if (roll() < 0.6) return;
         totals.restarts++;
@@ -2002,13 +2060,14 @@ test('over many orders of events: no key outside idle as far as the events said,
       },
       sendNow
     };
-    const names = ['send', 'send', 'send', 'type', 'prompt', 'answer', 'answer', 'answers', 'answers', 'dialog', 'dialog', 'end', 'end', 'end', 'own', 'limit', 'swallow', 'drop', 'restart', 'mute', 'busy', 'race', 'race', 'daemon', 'sendNow', 'sendNow'];
+    const names = ['checks', 'checks', 'send', 'send', 'send', 'type', 'prompt', 'answer', 'answer', 'answers', 'answers', 'dialog', 'dialog', 'end', 'end', 'end', 'own', 'limit', 'swallow', 'drop', 'restart', 'mute', 'busy', 'race', 'race', 'daemon', 'sendNow', 'sendNow'];
     for (let step = 0; step < 40; step++) {
       await actions[pick(names)]();
       // Often within the time between a paste and its Enter.
       await s.pass(Math.floor(roll() * pick([10, 200, 200, 3_000, 15_000])));
     }
     program.muted = false;
+    if (s.paused) s.resume();
     // A person answers what is asked and looks after the rest: every message gets somewhere.
     for (let round = 0; round < 6 * count + 6; round++) {
       if (program.screen === 'dialog') await answer('\r');

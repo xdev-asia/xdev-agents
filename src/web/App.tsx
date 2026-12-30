@@ -7,17 +7,22 @@ import { appName, storageKeys } from '../names';
 import { AccountsPage } from './AccountsPage';
 import { AgentsContext, useAgentsData } from './agents-data';
 import { AgentsPage, type AgentsPlace } from './AgentsPage';
-import { needing, pageTitle } from './agents-view';
+import { count, needing, pageTitle } from './agents-view';
 import { ApiContext, Boundary } from './common';
+import { KnowledgePage } from './KnowledgePage';
+import { useKnowledgeData } from './knowledge-data';
+import type { Matter } from './notifications';
+import { useNotices } from './NotifyMe';
 import { ProjectsPage } from './ProjectsPage';
 import { browserEnv, connectEvents, createApi, DaemonLink, sessionTexts, startSession, type EventsState, type SessionStart } from './session';
 import { SettingsPage } from './SettingsPage';
 import { TerminalsPage, type EventsListener } from './TerminalsPage';
 
-type Page = 'agents' | 'terminals' | 'accounts' | 'projects' | 'settings';
+type Page = 'agents' | 'knowledge' | 'terminals' | 'accounts' | 'projects' | 'settings';
 
-const pages: Array<{ id: Page; label: string; icon: 'agents' | 'terminal' | 'accounts' | 'folder' | 'settings' }> = [
+const pages: Array<{ id: Page; label: string; icon: 'agents' | 'book' | 'terminal' | 'accounts' | 'folder' | 'settings' }> = [
   { id: 'agents', label: 'Agents', icon: 'agents' },
+  { id: 'knowledge', label: 'Knowledge', icon: 'book' },
   { id: 'terminals', label: 'Terminals', icon: 'terminal' },
   { id: 'accounts', label: 'Accounts', icon: 'accounts' },
   { id: 'projects', label: 'Projects', icon: 'folder' },
@@ -72,6 +77,8 @@ function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 
   const texts = sessionTexts(env.userAgent);
   const [page, setPage] = useState<Page>('agents');
   const [place, setPlace] = useState<AgentsPlace>({ tab: 'agents', project: '' });
+  /** The project whose memory is shown. */
+  const [knowledgeOf, setKnowledgeOf] = useState<string>();
   const [navOpen, setNavOpen] = useState(false);
   const [terminal, setTerminal] = useState<string | undefined>(undefined);
   const [connection, setConnection] = useState<EventsState>('connecting');
@@ -111,12 +118,23 @@ function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 
   }, []);
 
   const agents = useAgentsData(api, subscribe);
+  const knowledge = useKnowledgeData(api, subscribe), toCheck = knowledge.overview?.waiting ?? 0;
   const title = pageTitle(agents.agents), waiting = needing(agents.agents).length;
   const waits = waiting ? `${waiting} ${waiting === 1 ? 'agent needs' : 'agents need'} you` : undefined;
   useEffect(() => {
     document.title = title;
     return () => { document.title = appName; };
   }, [title]);
+
+  useNotices(agents, knowledge.news, useCallback(({ agent, task, knowledge: project }: Matter) => {
+    if (project === undefined) setPlace(current => ({ ...current, agent, show: { task } })); else setKnowledgeOf(project);
+    setPage(project === undefined ? 'agents' : 'knowledge');
+    setNavOpen(false);
+  }, []));
+  const marks: Partial<Record<Page, { tone: 'warn'; toneLabel: string; count?: number }>> = {
+    ...(waits ? { agents: { tone: 'warn', toneLabel: waits } } : {}),
+    ...(toCheck ? { knowledge: { tone: 'warn', toneLabel: `${count(toCheck, 'memory', 'memories')} to check`, count: toCheck } } : {})
+  };
 
   const signOut = useCallback(async (everywhere: boolean) => {
     await api.post(everywhere ? '/api/session/end-all' : '/api/session/end');
@@ -132,24 +150,28 @@ function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 
     setNavOpen(false);
   };
 
+  const openTerminal = (id: string) => { setTerminal(id); choose('terminals'); };
+
   return (
     <ApiContext.Provider value={api}>
       <AgentsContext.Provider value={agents}>
       <AppShell
         navOpen={navOpen} onNavOpenChange={setNavOpen}
         brand={<><BrandMark size={20} /><span>{appName}</span></>}
-        nav={<NavList title="Pages" value={page} onSelect={id => choose(id as Page)} items={pages.map(item => ({ ...item, ...(item.id === 'agents' && waits ? { tone: 'warn' as const, toneLabel: waits } : {}) }))} />}
+        nav={<NavList title="Pages" value={page} onSelect={id => choose(id as Page)} items={pages.map(item => ({ ...item, ...marks[item.id] }))} />}
         navFooter={<ServiceStatus tone={status.tone} label={status.label} detail={version ? `v${version}` : undefined} />}
         actions={<ThemeSwitch variant="icons" value={theme} onChange={setTheme} />}
       >
         <Boundary key={page} what={`${page} page`}>
         <p className="x-sr-only" role="status">{waits}</p>
         {page === 'agents' ? (
-          <AgentsPage place={place} onPlace={setPlace} subscribe={subscribe} onOpenPage={choose} />
+          <AgentsPage place={place} onPlace={setPlace} subscribe={subscribe} onOpenPage={choose} onOpenTerminal={openTerminal} />
+        ) : page === 'knowledge' ? (
+          <KnowledgePage project={knowledgeOf} onProject={setKnowledgeOf} overview={knowledge.overview} subscribe={subscribe} onOpenPage={choose} />
         ) : page === 'terminals' ? (
           <TerminalsPage selected={terminal} onSelect={setTerminal} subscribe={subscribe} onOpenAccounts={() => choose('accounts')} />
         ) : page === 'accounts' ? (
-          <AccountsPage onOpened={id => { setTerminal(id); choose('terminals'); }} />
+          <AccountsPage subscribe={subscribe} onOpened={openTerminal} />
         ) : page === 'projects' ? (
           <ProjectsPage />
         ) : (

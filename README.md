@@ -19,11 +19,14 @@ The desktop app shows the same page in a window of its own and starts the daemon
 
 ## Use
 
-1. **Accounts:** add an account and sign in with it, or use a sign-in of this computer, such as `~/.claude`.
-2. **Projects:** add the folder of a project, and trust it when you know what is in it.
-3. **Agents:** make an agent with an account and a project. In a git repository it gets a worktree on a branch `xdev/agent/<name>`, so two agents do not write to the same files.
-4. Give it a task. The list and the board show who works, who needs you and what is to be checked.
+1. **Start:** choose the folder of a project, say what is to be done, and press **Start**. The first agent gets the task. In a git repository it has a worktree on a branch `xdev/agent/<name>`, so two agents do not write to the same files.
+2. The list and the board show who works, who needs you and what is to be checked. **Notify me** tells you while the page is behind another window.
+3. **Changes** shows what an agent changed, runs the checks of the project on it, and merges it into the branch of the project when you say so.
 
+[docs/guide.md](docs/guide.md) has the rest: accounts, models, set-up and checks, the shared memory, files such as `.env`, a server that you reach by ssh, and many projects.
+
+- **Knowledge:** what one agent learns about a project, the agents of your other accounts start with, once you accepted it. It is off until you turn it on for a project.
+- **Commands…** of a project: what gets each new worktree ready, such as `npm ci`, and what checks it before a merge, such as `npm test`. They run on this computer without asking.
 - **Leader:** a Claude Code agent marked as leader can give tasks to the other agents of its project, answer them, and close the tasks it gave.
 - **Messages** are typed only into an agent that is known to be idle. While it asks something, or while you have typed something in its terminal, they wait, and the page says why.
 - **Codex and Gemini CLI** agents run in a terminal here, without states and tasks in part 1.

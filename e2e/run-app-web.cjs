@@ -63,7 +63,7 @@ async function main() {
     };
 
     await send('Page.navigate', { url: `http://127.0.0.1:${daemon.port}/#code=${await codeFor(daemon.port, readFileSync(join(data, 'daemon.key')))}` });
-    await shows(/No agents yet/);
+    await shows(/Start an agent/);
 
     // The first agent: its project is trusted on the way.
     await click('New agent');

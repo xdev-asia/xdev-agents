@@ -81,7 +81,10 @@ function eventOf(input) {
     result.prompt = text(plain);
     result.hash = createHash('sha256').update(plain).digest('hex');
   }
-  if (event === 'Stop' || event === 'StopFailure') result.last = text(input.last_assistant_message, 8_000);
+  if (event === 'Stop' || event === 'StopFailure') {
+    result.last = text(input.last_assistant_message, 8_000);
+    result.model = text(input.model);
+  }
   if (event === 'Stop' && Array.isArray(input.background_tasks)) {
     result.background = input.background_tasks.filter(task => typeof task?.id === 'string' && typeof task.type === 'string')
       .slice(0, 50).map(({ type, id }) => cut(`${type}:${id}`, 200));

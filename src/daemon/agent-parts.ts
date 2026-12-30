@@ -5,6 +5,7 @@
  */
 import { join } from 'node:path';
 import type { DaemonAccounts } from './accounts';
+import { WorktreeChanges } from './agent-changes';
 import { AgentEventFiles } from './agent-events';
 import { promptHash } from './agent-prompt';
 import { AgentSender } from './agent-send';
@@ -13,7 +14,12 @@ import { AgentTasks } from './agent-tasks';
 import { LoopbackTools } from './agent-tools';
 import { AgentsError, type AgentsEvent, type Observed, type TasksEvent } from './agent-types';
 import { DaemonAgents } from './agents';
+import { CommandRuns } from './command-runs';
+import { git } from './git';
+import type { KnowledgeEvent } from './memory-types';
 import type { DaemonProjects } from './projects';
+import { SharedMemory } from './shared-memory';
+import type { SignIns } from './sign-ins';
 import type { DaemonTerminals } from './terminals';
 import { GitWorktrees } from './worktrees';
 
@@ -25,8 +31,9 @@ export interface AgentPartsOptions {
   projects: DaemonProjects;
   /** Undefined for a daemon without a pty host: agents are kept then, but none starts. */
   terminals?: DaemonTerminals;
+  signIns?: SignIns;
   /** What the page hears. */
-  tell(event: AgentsEvent | TasksEvent): void;
+  tell(event: AgentsEvent | TasksEvent | KnowledgeEvent): void;
   log(line: string): void;
   now?: () => number;
 }
@@ -36,12 +43,15 @@ export class AgentParts {
   readonly tasks: AgentTasks;
   readonly sender: AgentSender;
   readonly tools: LoopbackTools;
+  readonly changes: WorktreeChanges;
   readonly events: AgentEventFiles;
+  readonly memory: SharedMemory;
+  readonly runs: CommandRuns;
   private tasksStarted = false;
   private settling: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: AgentPartsOptions) {
-    const { dataFolder, mediaFolder, version, accounts, projects, terminals, tell, log, now } = options;
+    const { dataFolder, mediaFolder, version, accounts, projects, terminals, signIns, tell, log, now } = options;
     const events = this.events = new AgentEventFiles({ dataFolder, log, now });
     const sender = this.sender = new AgentSender({
       write: (agent, data, typing) => {
@@ -54,25 +64,41 @@ export class AgentParts {
       },
       events, hash: promptHash, reportsTyping: () => terminals?.reportsTyping ?? false, log, now
     });
+    const memory = this.memory = new SharedMemory({
+      dataFolder, projects, log, now, run: git({ dataFolder }), accounts: () => accounts.claudeFolders(), agents: () => this.agents.all(), task: agent => this.tasks.current(agent)?.title
+    });
     const tools = this.tools = new LoopbackTools({
-      dataFolder, version, log, now, agents: { find: id => this.agents.find(id), all: project => this.agents.all(project), list: () => this.agents.list() },
+      dataFolder, version, log, now, memory, agents: { find: id => this.agents.find(id), all: project => this.agents.all(project), list: () => this.agents.list() },
       // Called when an agent calls a tool, long after all parts are there.
       get tasks() { return parts.tasks; }
     });
     const parts = this;
+    const runs = this.runs = new CommandRuns({ dataFolder, log, now });
+    runs.onChange = agent => this.agents.changed(agent);
     const agents = this.agents = new DaemonAgents({
-      dataFolder, accounts, projects, terminals, worktrees: new GitWorktrees({ dataFolder }), events, tools, sender, log, now,
-      launchFiles: (agent, capture) => ({
-        settingsFile: writeAgentSettings({ dataFolder, mediaFolder, quota: !!capture }),
-        env: agentEnvironment({ hook: join(mediaFolder, 'agent-event.cjs'), node: process.execPath, file: events.file(agent.id) })
-      })
+      dataFolder, accounts, projects, terminals, worktrees: new GitWorktrees({ dataFolder }), runs, events, tools, sender, signIns, log, now,
+      launchFiles: (agent, capture) => {
+        const told = memory.launch(agent);
+        return {
+          settingsFile: writeAgentSettings({ dataFolder, mediaFolder, quota: !!capture, memory: !!told }),
+          env: agentEnvironment({
+            hook: join(mediaFolder, 'agent-event.cjs'), node: process.execPath, file: events.file(agent.id), ...(told ? { memory: { hook: join(mediaFolder, 'agent-memory.cjs'), file: told } } : {})
+          })
+        };
+      }
     });
-    const tasks = this.tasks = new AgentTasks({ dataFolder, agents, sender, knownProject: path => projects.known(path), log, now });
+    const changes = this.changes = new WorktreeChanges({
+      dataFolder, agents, projects, runs, sender, log,
+      // Of an agent that does not run there is nothing new to read.
+      refresh: agent => { if (agents.find(agent)?.terminal) events.refresh(agent); }
+    });
+    const tasks = this.tasks = new AgentTasks({ dataFolder, agents, sender, knownProject: path => projects.known(path), news: agent => memory.news(agent), log, now });
 
     events.onEvent = (agent, event, observed) => {
       sender.event(agent, event, observed);
       agents.seen(agent, event, observed);
       tasks.event(agent, event, observed);
+      changes.event(agent, event.event);
     };
     events.onState = (agent, observed) => {
       const { state } = agents.status(agent);
@@ -84,10 +110,18 @@ export class AgentParts {
     sender.onMessage = (agent, message, state) => tasks.message(agent, message, state);
     sender.onHold = sender.onSilent = agent => agents.changed(agent);
     agents.onChange = event => {
-      if (event.type === 'agent.removed') tasks.agentRemoved(event.agent);
+      if (event.type === 'agent.removed') {
+        tasks.agentRemoved(event.agent);
+        memory.forget(event.agent);
+      } else changes.event(event.agent.id);
       tell(event);
     };
     tasks.onChange = tell;
+    memory.onChange = project => tell({ type: 'knowledge.changed', ...(project === undefined ? {} : { project }) });
+    if (signIns) {
+      signIns.running = account => agents.all().some(agent => agent.account === account && agent.terminal !== undefined);
+      signIns.onChange = account => agents.accountChanged(account);
+    }
     if (!terminals) return;
     terminals.onTyped = (terminal, input) => {
       const agent = agents.inTerminal(terminal);
@@ -123,7 +157,9 @@ export class AgentParts {
     this.agents.dispose();
     this.sender.dispose();
     this.events.dispose();
+    await this.runs.dispose();
     await this.tools.dispose();
+    await this.memory.dispose();
   }
 
   private startTasks(): void {

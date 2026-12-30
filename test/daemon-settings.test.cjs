@@ -18,8 +18,8 @@ function setup(t, text) {
 }
 
 describe('settings', () => {
-  test('the settings are the programs of the CLIs, the quota terminals and the port; only a program is locked', () => {
-    assert.deepEqual([...settingSchemas.keys()], [program, 'codexExecutable', 'geminiExecutable', perAccount, port]);
+  test('the settings are the programs of the CLIs, the quota terminals, the port and the limit of terminals; only a program is locked', () => {
+    assert.deepEqual([...settingSchemas.keys()], [program, 'codexExecutable', 'geminiExecutable', perAccount, port, 'terminals.limit']);
     assert.deepEqual([...settingSchemas].filter(([, schema]) => schema.locked).map(([key]) => key), [program, 'codexExecutable', 'geminiExecutable']);
     for (const [key, schema] of settingSchemas) assert.ok(schema.description.length > 20, key);
   });
@@ -59,7 +59,7 @@ describe('settings', () => {
     const { settings, file, read } = setup(t);
     for (const [key, value] of [
       ['noSuchSetting', 1], ['__proto__', 1], ['', 1], [program, 7], [program, 'x'.repeat(4097)], [perAccount, -2], [perAccount, 1.5], [perAccount, '2'],
-      [port, 65_536], [port, -1], [port, true], [port, NaN]
+      ['terminals.limit', 0], ['terminals.limit', 1_001], [port, 65_536], [port, -1], [port, true], [port, NaN]
     ]) assert.throws(() => settings.set(key, value), error => error.status === 400, `${key} ${String(value).slice(0, 20)}`);
     assert.equal(existsSync(file), false);
     for (const value of [0, 1, 65_535]) {

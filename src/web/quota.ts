@@ -39,6 +39,11 @@ export function duration(ms: number): string {
   return `${rest} min`;
 }
 
+/** `40 s`, then as `duration`: `3 min`, `2 h 10 min`, `1 d 2 h`. */
+export function span(ms: number): string {
+  return ms < 60_000 ? `${Math.max(0, Math.floor(ms / 1000))} s` : duration(ms);
+}
+
 export function resetText(resetsAt: number | undefined, full: boolean, now: number): string {
   if (resetsAt === undefined) return '';
   const left = resetsAt - now;

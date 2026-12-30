@@ -7,6 +7,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { after, before, describe, test } = require('node:test');
 const { ptyLibrary } = require('../e2e/pty-harness.cjs');
+const { findDaemon, provenRequest } = require('../dist/daemon/daemon-start.js');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { findPtyHost, processAlive } = require('../dist/daemon/pty-client.js');
 
@@ -61,6 +62,20 @@ describe('the agents in a daemon', { skip, timeout: 120_000 }, () => {
     await daemon?.stop();
     if (host) { try { process.kill(host.pid); } catch { /* gone */ } await until(() => !processAlive(host.pid), 'the end of the pty host'); }
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+
+  test('an agent whose account is not signed in says so, until the account is signed in', async () => {
+    const file = join((await daemon.accounts.find(account)).configDir, 'signed-out');
+    writeFileSync(file, '');
+    const { id } = await add('early');
+    await parts().agents.start({ agent: id });
+    const { signedOut } = await until(async () => { const found = await agent('early'); return found.signedOut && found; }, 'the word of the CLI');
+    assert.equal(signedOut, true);
+    assert.equal((await daemon.accounts.list()).accounts[0].signedIn, false);
+    rmSync(file);
+    // The page looks at the accounts; without it the daemon asks again after 10 s.
+    await until(async () => { await daemon.accounts.list(); return !(await agent('early')).signedOut; }, 'the sign-in');
+    await parts().agents.remove({ agent: id });
   });
 
   test('a leader gets a task from the person, gives one to each of two agents in worktrees of their own, and closes them when they are done', async () => {
@@ -151,6 +166,85 @@ describe('the agents in a daemon', { skip, timeout: 120_000 }, () => {
     const again = give('a', 'After the start');
     await until(() => task(again).column === 'check', () => `its task\n${show()}`);
     assert.equal(log().at(-1).session, session);
+  });
+
+  test('the work of an agent is looked at and merged over the routes of the page', async () => {
+    const { port, key } = await findDaemon(data).then(({ info, key: own }) => ({ port: info.port, key: own }));
+    const origin = { Origin: `http://127.0.0.1:${port}`, 'Content-Type': 'application/json' };
+    const post = async (path, body, secret) => {
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { ...origin, ...(secret ? { Authorization: `Bearer ${secret}` } : {}) }, body: JSON.stringify(body) });
+      return { status: response.status, ...await response.json() };
+    };
+    const { secret } = await post('/api/session', { code: (await provenRequest(port, key, 'code')).code });
+    // Whoever makes the merge commit is the person; a computer of a test has none.
+    git(project, 'config', 'user.name', 'Test');
+    git(project, 'config', 'user.email', 'test@example.invalid');
+    const { id, folder } = await add('c');
+    await parts().agents.start({ agent: id });
+    await until(async () => await state('c') === 'idle', () => `c to be idle\n${show()}`);
+    writeFileSync(join(folder, 'cart.txt'), 'a cart\n');
+    let { changes } = await post('/api/agents/changes', { agent: id }, secret);
+    assert.deepEqual([changes.files, changes.noMerge.why], [[{ path: 'cart.txt', kind: 'added', added: 1, removed: 0 }], 'commit']);
+    assert.deepEqual((await post('/api/agents/changes/file', { agent: id, path: 'cart.txt' }, secret)).file, { path: 'cart.txt', text: '@@ -0,0 +1 @@\n+a cart' });
+    git(folder, 'add', '.');
+    git(folder, 'commit', '-qm', 'A cart');
+    ({ changes } = await post('/api/agents/changes', { agent: id }, secret));
+    const busy = give('c', 'SLOW work');
+    await until(async () => await state('c') === 'working', () => `the work\n${show()}`);
+    assert.deepEqual(await post('/api/agents/merge', { agent: id, tip: changes.tip, into: changes.into }, secret), { status: 409, error: 'c is working. Merge when it is idle, or stop it first.' });
+    await until(async () => task(busy).column === 'check' && await state('c') === 'idle', () => `the end of the work\n${show()}`);
+    const { status, merged } = await post('/api/agents/merge', { agent: id, tip: changes.tip, into: changes.into }, secret);
+    assert.deepEqual([status, merged], [200, { commit: git(project, 'rev-parse', 'HEAD').trim(), into: changes.into }]);
+    assert.equal(readFileSync(join(project, 'cart.txt'), 'utf8').trim(), 'a cart');
+  });
+
+  test('what an agent of one account learns reaches one of another account when the person accepted it, and nobody else', async () => {
+    const [home, third] = [(await daemon.accounts.add({ provider: 'claude', name: 'Home' })).id, (await daemon.accounts.add({ provider: 'claude', name: 'Third' })).id];
+    const { memory } = parts();
+    memory.settings({ project, on: true, accounts: [account, home] });
+    const [web, api, out] = [await add('mem-web'), await add('mem-api', { account: home }), await add('mem-out', { account: third })];
+    await parts().agents.start({ agent: web.id });
+    const told = who => log().filter(entry => entry.told && entry.session === parts().agents.find(who.id).sessionId);
+    const [first] = await until(() => told(web).length && told(web), 'the start text of the first');
+    assert.match(first.told, /None is kept yet/);
+    assert.deepEqual([first.source, first.ownMemory], ['startup', false]);
+
+    const idle = name => until(async () => await state(name) === 'idle', () => `${name} to be idle\n${show()}`);
+    await idle('mem-web');
+    const learned = give('mem-web', `REMEMBER ${JSON.stringify({ name: 'tests-need-redis', description: 'The tests need Redis on port 6380', text: 'Port 6379 is taken.', type: 'project' })}`);
+    await until(() => task(learned).column === 'check', () => `the proposal\n${show()}`);
+    const { proposals: [proposal] } = memory.project(project);
+    assert.deepEqual([proposal.by.agent, proposal.by.account, /^REMEMBER/.test(proposal.by.task)], ['mem-web', 'Work', true]);
+
+    // Before the person said yes nobody is told of it.
+    await parts().agents.start({ agent: api.id });
+    assert.doesNotMatch((await until(() => told(api).length && told(api), 'the start text of the second'))[0].told, /Redis/);
+    await memory.judge({ project, items: [{ proposal: proposal.id, accept: true }] });
+    await idle('mem-api');
+    const recall = give('mem-api', 'RECALL cổng REDIS'.replace('cổng', 'port'));
+    await until(() => task(recall).column === 'check', () => `the search\n${show()}`);
+    const asked = log().filter(entry => entry.session === parts().agents.find(api.id).sessionId);
+    assert.match(asked.find(({ prompt }) => /RECALL/.test(prompt)).prompt, /1 memory of this project is new or changed/);
+    assert.match(asked.find(({ tool }) => tool === 'xdev_read').text, /Port 6379 is taken/);
+    assert.doesNotMatch(task(recall).messages[0].text, /memory of this project/, 'the task itself stays as the person wrote it');
+
+    // Started again it hears of what is new, and the time after that of nothing.
+    for (const more of [1, 0]) {
+      const before = told(api).length;
+      await parts().agents.stop({ agent: api.id });
+      await parts().agents.start({ agent: api.id });
+      await idle('mem-api');
+      assert.equal(told(api).length, before + more);
+      if (more) assert.match(told(api).at(-1).told, /- memory:tests-need-redis \(new\)/);
+    }
+    await parts().agents.start({ agent: out.id });
+    await idle('mem-out');
+    const nothing = give('mem-out', 'RECALL port redis');
+    await until(() => task(nothing).column === 'check', () => `the task of the third\n${show()}`);
+    assert.deepEqual([told(out).length, log().filter(entry => entry.tool === 'xdev_search').at(-1).isError], [0, true]);
+    for (const { id } of [web, api, out]) await parts().agents.remove({ agent: id });
+    assert.equal(existsSync(join(data, 'state', 'agent-memory', `${web.id}.json`)), false);
+    memory.settings({ project, on: false, accounts: [] });
   });
 
   test('a removed agent leaves a worktree with work in it, and its open tasks to the others', async () => {

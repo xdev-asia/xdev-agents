@@ -50,6 +50,7 @@ function shell(port, secret) {
     add: path => post('/api/projects/add', { path }),
     remove: path => post('/api/projects/remove', { path }),
     trust: (path, trusted) => post('/api/projects/trust', { path, trusted }),
+    commands: body => post('/api/projects/commands', body),
   };
 }
 
@@ -72,7 +73,7 @@ describe('the projects API', () => {
     const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
     try {
       const origin = `http://127.0.0.1:${daemon.port}`;
-      for (const [method, path] of [['GET', '/api/projects'], ['POST', '/api/projects/add'], ['POST', '/api/projects/remove'], ['POST', '/api/projects/trust']]) {
+      for (const [method, path] of [['GET', '/api/projects'], ['POST', '/api/projects/add'], ['POST', '/api/projects/remove'], ['POST', '/api/projects/trust'], ['POST', '/api/projects/commands']]) {
         const body = method === 'POST' ? { path: work, trusted: true } : undefined;
         assert.equal((await call(daemon.port, path, { method, headers: { Origin: origin }, body })).status, 401, `${method} ${path}`);
         assert.equal((await call(daemon.port, path, { method, headers: { Origin: origin, Authorization: `Bearer ${token()}` }, body })).status, 401, `${method} ${path} with a wrong secret`);
@@ -111,6 +112,20 @@ describe('the projects API', () => {
       assert.deepEqual((await t.page.list()).json.projects.map(project => project.path), [second]);
       assert.equal((await t.page.remove(given)).status, 404, 'removed already');
       assert.equal(existsSync(app), true, 'the folder itself is untouched');
+    } finally { await t.stop(); }
+  });
+
+  test('the longest commands that are allowed fit, in whatever way JSON writes them', { timeout: 60_000 }, async () => {
+    const t = await start();
+    try {
+      await t.page.add(t.work);
+      const list = Array(20).fill('"\u00e9'.repeat(500)), body = { path: t.work, setup: list, checks: list };
+      assert.equal((await t.page.commands(body)).status, 403, 'not without trust');
+      await t.page.trust(t.work, true);
+      const answer = await t.page.commands(body);
+      assert.equal(answer.status, 200, answer.text.slice(0, 200));
+      assert.deepEqual((await t.page.list()).json.projects[0].commands, { setup: list, checks: list });
+      assert.equal((await t.page.commands({ ...body, setup: [5] })).status, 400);
     } finally { await t.stop(); }
   });
 

@@ -46,7 +46,10 @@ describe('the program of the hooks', () => {
     assert.equal(write('SessionEnd', { reason: 'clear' }).type, 'clear');
     assert.equal(write('Interrupt', { source: 'user', reason: 'permission_denied', via: 'terminal' }).type, 'permission_denied');
     const failure = write('StopFailure', { error: 'rate_limit', error_details: '429', last_assistant_message: 'API Error: Rate limit reached' });
-    assert.deepEqual([failure.type, failure.last], ['rate_limit', 'API Error: Rate limit reached']);
+    assert.deepEqual([failure.type, failure.last, 'model' in failure], ['rate_limit', 'API Error: Rate limit reached', false]);
+    assert.equal(write('StopFailure', { error: 'model_not_found', model: 'no-such-model' }).model, 'no-such-model');
+    assert.equal(write('Stop', { model: 'claude-opus-5-6' }).model, 'claude-opus-5-6');
+    assert.equal('model' in write('SessionStart', { source: 'startup', model: 'claude-opus-5-6' }), false, 'only the end of a turn says which one it had');
     const failed = write('PostToolUseFailure', { tool_name: 'Bash', tool_input: { command: 'npm install' }, error: 'Exit code 1\nsecret output' });
     assert.deepEqual([failed.type, failed.tool, JSON.stringify(failed).includes('secret')], [undefined, 'Bash', false]);
   });

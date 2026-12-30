@@ -17,7 +17,8 @@ import {
   type TerminalProfile, type TerminalProvider
 } from '../terminal-profiles';
 import { executableKey, quotaTerminalsKey, type DaemonSettings } from './settings';
-import type { DaemonTerminals, PublicTerminalInfo } from './terminals';
+import type { SignIns } from './sign-ins';
+import type { DaemonTerminals, PublicTerminalInfo, TerminalsEvent } from './terminals';
 
 export const trustFile = 'trust.json';
 
@@ -70,6 +71,8 @@ export interface DaemonAccountsOptions {
   settings: DaemonSettings;
   /** Without it (a daemon with no pty host) accounts are managed but no terminal opens. */
   terminals?: DaemonTerminals;
+  /** Without it nothing is known of the sign-ins. */
+  signIns?: Pick<SignIns, 'of' | 'forget' | 'whileGoes'>;
   /** How long the check that `cwd` is a folder may take (default 2 s). */
   statMs?: number;
   /** Reads a path's type (tests give one that never answers). */
@@ -93,13 +96,21 @@ const eligible = 'eligible';
 export class DaemonAccounts {
   /** The terminal accounts of the data folder. */
   readonly profiles: TerminalProfiles;
+  /** The terminals in which a person signs in, each with its account. */
+  private readonly signingIn = new Map<string, string>();
 
   constructor(private readonly options: DaemonAccountsOptions) {
     this.profiles = new TerminalProfiles(options.dataFolder);
   }
 
   async list(): Promise<AccountList> {
-    return { accounts: await Promise.all((await this.profiles.list()).map(profile => this.view(profile))) };
+    const accounts = Promise.all((await this.profiles.list()).map(async profile => {
+      const [account, signedIn] = await Promise.all([this.view(profile), this.options.signIns?.of(profile)]);
+      return { ...account, ...(signedIn === undefined ? {} : { signedIn }) };
+    }));
+    // Only a look at the folder: no program runs for it before the person links it.
+    const own = await this.offersOwn();
+    return { accounts: await accounts, ...(own ? { ownSignIn: true } : {}) };
   }
 
   async add(body: Record<string, unknown>): Promise<PublicAccount> {
@@ -134,7 +145,8 @@ export class DaemonAccounts {
   async remove(body: Record<string, unknown>): Promise<{ removed: true }> {
     const profile = await this.find(body.account);
     await this.options.terminals?.closeWhere({ [variables.account]: terminalProfileId(profile) });
-    await this.profiles.remove(profile);
+    const remove = () => this.profiles.remove(profile);
+    await (this.options.signIns?.whileGoes(terminalProfileId(profile), remove) ?? remove());
     return { removed: true };
   }
 
@@ -189,7 +201,18 @@ export class DaemonAccounts {
       void this.profiles.touch(profile);
       return terminals.open({ ...launch });
     });
+    if (signIn) {
+      this.options.signIns?.forget(terminalProfileId(profile));
+      this.signingIn.set(opened.id, terminalProfileId(profile));
+    }
     return { terminal: opened, capture: Boolean(slot) };
+  }
+
+  /** Every event of the terminals: after a sign-in the account is asked again. */
+  terminalEvent(event: TerminalsEvent): void {
+    if (event.type !== 'terminal.closed') return;
+    const account = this.signingIn.get(event.terminal);
+    if (account && this.signingIn.delete(event.terminal)) this.options.signIns?.forget(account);
   }
 
   private provider(value: unknown): TerminalProvider {
@@ -225,6 +248,16 @@ export class DaemonAccounts {
     ]);
     clearTimeout(timer);
     return answer;
+  }
+
+  private async offersOwn(): Promise<boolean> {
+    // The home folder can be on a network as well.
+    return await this.look(join(homedir(), '.claude')) === 'folder' && this.profiles.offersOwn('claude');
+  }
+
+  /** The Claude Code accounts with the folder that each keeps its conversations in. */
+  async claudeFolders(): Promise<{ id: string; name: string; folder: string }[]> {
+    return (await this.profiles.list('claude')).map(profile => ({ id: terminalProfileId(profile), name: profile.name, folder: profile.configDir }));
   }
 
   /** The account with this id; throws when there is none. */

@@ -9,7 +9,13 @@ export class AgentsError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-export const limits = { agents: 100, tasksPerProject: 1_000, openLeaderTasks: 20, name: 80, title: 200, text: 8_000, lastMessage: 8_000, promptStart: 200, changedFiles: 1_000, changesText: 200_000 } as const;
+export const limits = { agents: 100, tasksPerProject: 1_000, openLeaderTasks: 20, name: 80, title: 200, text: 8_000, lastMessage: 8_000, promptStart: 200, model: 100, changedFiles: 1_000, changesText: 200_000, commands: 20, command: 1_000, runOutput: 200_000 } as const;
+
+/**
+ * A name for `--model`, as the CLI gets it: nothing that begins like an option, and no space or quote, which a shell of Windows could read in
+ * its own way.
+ */
+export const modelName = /^[A-Za-z0-9][!#-&(-_a-~]*$/;
 
 // ---- Agents
 
@@ -38,6 +44,8 @@ export interface Agent {
   worktree?: AgentWorktree;
   leader: boolean;
   bypass: boolean;
+  /** What Claude Code gets as `--model` at each start; without it the CLI goes by its own settings. */
+  model?: string;
   /** The CLI's session, which a start goes on with. */
   sessionId?: string;
   /** The terminal it runs in, while it does. */
@@ -56,8 +64,11 @@ export interface AgentStatus {
   resetsAt?: number;
 }
 
-/** Why messages for an agent wait although it is idle: a person typed in its terminal, or text of the daemon may stand in its input field. */
-export type Hold = 'typed' | 'left';
+/**
+ * Why messages for an agent wait although it is idle: a person typed in its terminal, text of the daemon may stand in its input field, or its
+ * work is being checked.
+ */
+export type Hold = 'typed' | 'left' | 'checks';
 
 export interface PublicAgent extends Omit<Agent, 'sessionId'> {
   status: AgentStatus;
@@ -68,22 +79,38 @@ export interface PublicAgent extends Omit<Agent, 'sessionId'> {
   hold?: Hold;
   /** The tools moved to another port since this agent was started, or could not be started then: it reaches them again after a stop and a start. */
   toolsLost?: true;
+  /** The commands that prepare its worktree, as they ran the last time. While they do, the agent is `stopped`. */
+  setup?: AgentSetup;
+  /** The checks of its work, as they ran the last time. What they say of its last commit is in its changes. */
+  checks?: CommandRun;
+  /** The model the last turn ended with, as the CLI names it: another one than `model` when a person chose one in the terminal. */
+  modelUsed?: string;
   /** Its account is known not to be signed in, so it waits for a sign-in in its terminal. Absent when it is signed in and when that is not known. */
   signedOut?: true;
 }
+
+/** The last set-up of an agent. `due`: the agent does not start without one that passed, unless a person says so. */
+export interface AgentSetup extends CommandRun { due?: true }
 
 export type AgentsEvent = { type: 'agent.changed'; agent: PublicAgent } | { type: 'agent.removed'; agent: string };
 
 /** agents.ts. The bodies are those of the API: anything can be in them. */
 export interface AgentsApi {
   list(): Promise<{ agents: PublicAgent[] }>;
-  /** `{name, account, project, worktree?: boolean, leader?: boolean, bypass?: boolean}`; `worktree` is true unless it says false. It is not started.
+  /** `{name, account, project, worktree?: boolean, leader?: boolean, bypass?: boolean, model?: string}`; `worktree` is true unless it says false. It is not started.
    * `note`: one sentence for the person, such as why the files of `.worktreeinclude` were not copied. */
   add(body: Record<string, unknown>): Promise<{ agent: PublicAgent; note?: string }>;
-  /** `{agent}` */
+  /**
+   * `{agent, anyway?: boolean}`. Where a set-up is due it runs first: the answer comes when it began, and the agent starts by itself when it
+   * passed. `anyway`: without it.
+   */
   start(body: Record<string, unknown>): Promise<{ agent: PublicAgent }>;
+  /** `{agent}`: runs the set-up of a stopped agent, also one that passed before. The agent is not started. */
+  setUp(body: Record<string, unknown>): Promise<{ agent: PublicAgent }>;
+  /** `{agent, kind}`: the last run of that kind with what its commands wrote. */
+  output(body: Record<string, unknown>): Promise<{ run?: CommandRun; output: RunOutput[] }>;
   stop(body: Record<string, unknown>): Promise<{ agent: PublicAgent }>;
-  /** `{agent, name?, leader?}` */
+  /** `{agent, name?, leader?, model?: string | null}`: a model is used from the next start on. */
   change(body: Record<string, unknown>): Promise<{ agent: PublicAgent }>;
   /** Closes the terminal. `kept`: the worktree that stays because of changes or commits of its own. */
   remove(body: Record<string, unknown>): Promise<{ removed: true; kept?: { path: string; branch: string } }>;
@@ -111,6 +138,8 @@ export interface AgentEvent {
   hash?: string;
   /** The last message of a `Stop`, up to 8,000 characters. */
   last?: string;
+  /** The model of the turn that ended. */
+  model?: string;
 }
 
 /** What the events of an agent add up to. */
@@ -125,6 +154,8 @@ export interface Observed {
   ended?: 'answer' | 'error' | 'interrupt';
   /** The time of the last prompt that the CLI did not write itself. */
   promptAt?: number;
+  /** The model of the last turn that ended. */
+  model?: string;
 }
 
 /** agent-events.ts: the files of the hooks. */
@@ -159,6 +190,45 @@ export interface Worktrees {
   remove(worktree: AgentWorktree): Promise<{ kept: boolean }>;
 }
 
+// ---- Commands of a project
+
+/** The commands of a project, each as the person typed it. */
+export interface CommandLists { setup: string[]; checks: string[] }
+
+export type RunKind = keyof CommandLists;
+
+/** A command of a run. `skipped`: one before it failed or was stopped. */
+export interface RunCommand {
+  text: string;
+  state: 'waiting' | 'running' | 'passed' | 'failed' | 'stopped' | 'skipped';
+  /** When it began. */
+  at?: number;
+  /** How long it took. */
+  ms?: number;
+  /** Absent when it did not end by itself. */
+  code?: number;
+  /** Why it failed without a code: it took too long, a signal ended it, or it could not be started. */
+  why?: 'late' | 'signal' | 'start';
+}
+
+/** The commands of one list, as they ran for an agent. */
+export interface CommandRun {
+  kind: RunKind;
+  /** `waiting`: other runs go first. `stopped`: a person or the end of the daemon ended it, or its turn was refused (`why`). */
+  state: 'waiting' | 'running' | 'passed' | 'failed' | 'stopped';
+  /** When it was asked for, then when it began. */
+  at: number;
+  commands: RunCommand[];
+  why?: string;
+  /** Of checks: the commit that was in the folder. */
+  tip?: string;
+  /** Of checks: why the result says nothing about that commit. */
+  spoiled?: string;
+}
+
+/** What a command wrote. Text of the programs: shown as text only. `cut`: the beginning is gone. */
+export interface RunOutput { command: string; text: string; cut?: true }
+
 // ---- Changes
 
 /** A file that is not as it was where the branch of the agent left the branch of the project. Its paths begin at the top of the repository. */
@@ -176,6 +246,22 @@ export interface ChangedFile {
 /** Why there is no merge now, with the sentence for the person. `commit`: the agent can be asked to commit. */
 export interface NoMerge { why: 'works' | 'commit' | 'nothing' | 'project'; text: string }
 
+/** The checks of the project for the last commit of an agent. */
+export interface AgentChecks {
+  /** The commands that are set now; empty when there are none. */
+  commands: string[];
+  /** Why they could not be read. */
+  problem?: string;
+  /** The last time they ran. */
+  run?: CommandRun;
+  /** Why what `run` says is not about the last commit. */
+  old?: string;
+  /** All of them passed for the last commit. */
+  passed?: true;
+  /** Why they cannot run now. */
+  noRun?: string;
+}
+
 export interface AgentChanges {
   /** The branch in the worktree, or undefined when it is on none. */
   branch?: string;
@@ -190,6 +276,9 @@ export interface AgentChanges {
   uncommitted?: true;
   /** Absent when it can be merged now. */
   noMerge?: NoMerge;
+  /** How many commits of `into` the branch does not have; absent for none. The checks did not see them. */
+  behind?: number;
+  checks: AgentChecks;
 }
 
 /** The text of the changes of one file, as `git diff` writes it from its first `@@` on. Text of the agent: shown as text only. */
@@ -203,8 +292,15 @@ export interface ChangesApi {
   changes(body: Record<string, unknown>): Promise<{ changes: AgentChanges }>;
   /** `{agent, path, from?}` of a `ChangedFile`. */
   file(body: Record<string, unknown>): Promise<{ file: FileChanges }>;
-  /** `{agent, tip}`: `git merge --no-ff` in the project's folder. With a conflict the folder is as it was before. */
+  /**
+   * `{agent, tip, into?, behind?: number, anyway?: boolean}`: `git merge --no-ff` in the project's folder; not when that is on another branch than
+   * `into`. With a conflict the folder is as it was before. `behind`, as in the changes: when the checks passed, the merge is refused if the
+   * project has another number of newer commits by now. `anyway`: also when checks are set and did not pass for `tip`.
+   */
   merge(body: Record<string, unknown>): Promise<MergeAnswer>;
+  /** `{agent}`: runs the checks of the project in the worktree. The answer comes when they began, or wait for their turn. */
+  check(body: Record<string, unknown>): Promise<{ checking: true }>;
+  stopChecks(body: Record<string, unknown>): Promise<{ stopped: true }>;
 }
 
 // ---- Tasks
@@ -272,6 +368,9 @@ export interface MessageSender {
   /** The person says the input field is theirs to give: ends a hold. The agent must still be idle for a message to go out. */
   sendNow(agent: string): void;
   hold(agent: string): Hold | undefined;
+  /** Sends nothing to this agent until `resume`, by `sendNow` neither. False, and no pause, while a message is on its way. */
+  pause(agent: string): boolean;
+  resume(agent: string): void;
   /** Whether nothing was heard of the agent since an Enter that is more than 10 s ago: its state is not known then, whatever the events say. */
   silent(agent: string): boolean;
   /** `silent` of this agent is another now. */

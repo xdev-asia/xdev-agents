@@ -1,11 +1,15 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { Banner, Button, DataTable, Dialog, EmptyState, Field, FormDialog, IconButton, Meter, PageHeader, Segmented, Select, Tag } from '@xdev-asia/ui';
-import { providers, type AccountsAnswer, type LaunchAction, type OpenAnswer, type Provider, type ProjectsAnswer, type PublicAccount, type PublicProject } from './api-types';
+import { Banner, Button, DataTable, Dialog, EmptyState, Field, FormDialog, IconButton, Meter, PageHeader, Segmented, Select, StatusDot, Tag } from '@xdev-asia/ui';
+import { providers, type LaunchAction, type OpenAnswer, type Provider, type ProjectsAnswer, type PublicAccount, type PublicProject } from './api-types';
 import { quotaBars } from './quota';
 import { ConfirmDialog, Loaded, messageOf, notify, useApi, useLoad, type ConfirmRequest } from './common';
 import { useAgents } from './agents-data';
 import { someNames } from './agents-view';
 import { useDialogFocus, useReturnFocus } from './focus';
+import { FolderField } from './FolderField';
+import { SignInButton, useAccounts } from './SignIn';
+import { ownSignIn } from './start';
+import type { EventsListener } from './TerminalsPage';
 
 /** `linked`: its sign-in folder is one of this computer, used in place, and stays when the account is removed. */
 type Account = PublicAccount & { linked?: true };
@@ -95,9 +99,9 @@ function LinkAccountDialog({ onClose, onAdded }: { onClose: () => void; onAdded:
       <div className="app-stack" ref={content}>
         <Select label="Provider" value={provider} onChange={event => setProvider(event.target.value as Provider)} options={providers.map(item => ({ value: item.id, label: item.name }))} />
         <Field label="Name" autoFocus autoComplete="off" maxLength={80} value={name} onChange={event => setName(event.target.value)} error={tried && !name.trim() ? 'Give the account a name of 1 to 80 characters.' : undefined} hint="For example Work or Personal." />
-        <Field
-          label="Folder with the sign-in" mono autoComplete="off" value={path} onChange={event => setPath(event.target.value)} placeholder={signInFolders[provider]}
-          error={tried && !path.trim() ? 'Enter the path of the folder.' : undefined} hint={`An absolute path, or one that begins with ~/. ${providerName(provider)} uses ${signInFolders[provider]} unless you changed that.`}
+        <FolderField
+          label="Folder with the sign-in" hidden value={path} onChange={setPath} placeholder={signInFolders[provider]} disabled={busy}
+          error={tried && !path.trim() ? 'Choose the folder, or enter its path.' : undefined} hint={`Browse to it, or type an absolute path, or one that begins with ~/. ${providerName(provider)} uses ${signInFolders[provider]} unless you changed that.`}
         />
       </div>
     </FormDialog>
@@ -173,7 +177,7 @@ function OpenTerminalDialog({ account, projects, onClose, onOpened }: { account:
   }
 
   function submit(): void {
-    if (needsFolder && !folder) { setError('Choose a project, or type the absolute path of a folder.'); return; }
+    if (needsFolder && !folder) { setError('Choose a project or a folder.'); return; }
     setError('');
     if (action === 'bypass') setStep('bypass');
     else void open();
@@ -203,13 +207,13 @@ function OpenTerminalDialog({ account, projects, onClose, onOpened }: { account:
         {usable.length ? (
           <Select
             label="Project" value={projectPath} onChange={event => setProjectPath(event.target.value)}
-            options={[...usable.map(item => ({ value: item.path, label: item.name })), { value: '', label: 'No project, type a folder' }]}
+            options={[...usable.map(item => ({ value: item.path, label: item.name })), { value: '', label: 'No project, choose a folder' }]}
           />
         ) : null}
         {project ? <p className="app-muted app-mono app-path">{project.path}</p> : (
-          <Field
-            label="Folder" mono value={typed} onChange={event => setTyped(event.target.value)} placeholder="C:\work\app or /home/me/app"
-            hint={action === 'signIn' ? 'Leave empty to sign in from your home folder.' : 'The absolute path of an existing folder.'}
+          <FolderField
+            label="Folder" value={typed} onChange={setTyped}
+            hint={action === 'signIn' ? 'Leave empty to sign in from your home folder.' : 'Browse to it, or type its absolute path.'}
           />
         )}
         {action === 'bypass' ? (
@@ -223,10 +227,10 @@ function OpenTerminalDialog({ account, projects, onClose, onOpened }: { account:
   );
 }
 
-export function AccountsPage({ onOpened }: { onOpened: (terminal: string) => void }): ReactNode {
+export function AccountsPage({ subscribe, onOpened }: { subscribe: (listener: EventsListener) => () => void; onOpened: (terminal: string) => void }): ReactNode {
   const api = useApi();
   const { agents, status } = useAgents();
-  const { state, reload } = useLoad(() => api.get<AccountsAnswer>('/api/accounts'), []);
+  const { state, reload } = useAccounts(subscribe);
   const projects = useLoad(() => api.get<ProjectsAnswer>('/api/projects'), []);
   const [adding, setAdding] = useState(false);
   const [linking, setLinking] = useState(false);
@@ -293,7 +297,14 @@ export function AccountsPage({ onOpened }: { onOpened: (terminal: string) => voi
                     columns={[
                       {
                         key: 'name', header: 'Account', label: 'Account',
-                        cell: account => <span className="app-tags"><span className="app-strong app-path">{account.name}</span>{account.linked ? <Tag>This computer</Tag> : null}</span>
+                        cell: account => (
+                          <div className="app-cell">
+                            <span className="app-tags"><span className="app-strong app-path">{account.name}</span>{account.linked && account.name !== ownSignIn.name ? <Tag>This computer</Tag> : null}</span>
+                            {account.signedIn === undefined ? null : account.signedIn ? <span><StatusDot tone="ok" label="Signed in" /></span> : (
+                              <span className="app-tags"><StatusDot tone="warn" label="Not signed in" /><SignInButton account={account} onOpened={onOpened} /></span>
+                            )}
+                          </div>
+                        )
                       },
                       { key: 'quota', header: 'Quota', label: 'Quota', cell: account => <Quota account={account} /> },
                       {

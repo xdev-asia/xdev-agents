@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Banner, Board, BoardCard, BoardColumn, Button, Composer, DescriptionList, Drawer, EmptyState, MenuButton, Select, StatusDot, Tag, type MenuEntry } from '@xdev-asia/ui';
 import { useAgents, useDraft, useNow } from './agents-data';
-import { asksOn, boardColumns, columnTitles, holdsBack, messageWords, projectName, reportTitle, shortName, span, stateLine, taskSince, textProblem, unsent, waitingHint } from './agents-view';
+import { asksOn, boardColumns, columnTitles, holdsBack, messageWords, projectName, reportTitle, shortName, span, stateLine, taskSince, textProblem, typedDraft, unsent, waitingHint } from './agents-view';
 import type { AgentTask, PublicAgent, PublicProject } from './api-types';
 import { messageOf, notify } from './common';
 
@@ -31,9 +31,9 @@ function menuOf(task: AgentTask, agent: PublicAgent | undefined, actions: TaskAc
   ];
 }
 
-/** Buttons inside a card must not open it too. */
+/** Buttons inside a card must not open it too. It is no control itself: it only keeps their clicks from the card. */
 function CardButtons({ children }: { children: ReactNode }): ReactNode {
-  return <span className="app-card-buttons" onClick={event => event.stopPropagation()}>{children}</span>;
+  return <span role="presentation" className="app-card-buttons" onClick={event => event.stopPropagation()}>{children}</span>;
 }
 
 /** One task: who has it, what the agent said last, what became of the last message, and the next step for the person. */
@@ -104,10 +104,7 @@ export function MessageField({ draft: key, label, placeholder, focus, target, on
   const tooLong = text.trim() ? textProblem(text) : undefined;
   // After the panel around it has taken the focus for its first control.
   useEffect(() => { if (focus) { const frame = requestAnimationFrame(() => box.current?.querySelector('textarea')?.focus()); return () => cancelAnimationFrame(frame); } }, [focus]);
-  function change(value: string): void {
-    const begun = drafts.get(key);
-    drafts.set(key, { text: value, target: begun.text && begun.target !== undefined ? begun.target : target });
-  }
+  const change = (value: string): void => drafts.set(key, typedDraft(drafts.get(key), value, target));
   async function send(): Promise<void> {
     if (busy.current || tooLong) return;
     busy.current = true;

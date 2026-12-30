@@ -3,6 +3,7 @@ import { noData, reduceAgents, withAsks, type AgentsState, type Draft, type Show
 import type { AgentsAnswer, AgentTask, PublicAgent, TasksAnswer } from './api-types';
 import { messageOf } from './common';
 import type { Api } from './session';
+import { FirstStart } from './start';
 import type { EventsListener } from './TerminalsPage';
 
 /** Texts that were begun and not sent, by agent, by task and one for a new task: they stay while the person looks at another page. */
@@ -31,6 +32,8 @@ export interface AgentsData extends AgentsState {
   /** Posts to `/api/agents/…` or `/api/tasks/…` and shows the agent or task of the answer. */
   send<T>(path: string, body: Record<string, unknown>): Promise<T>;
   drafts: Drafts;
+  /** The form that makes the first agent. */
+  start: FirstStart;
 }
 
 /** The agents and tasks, read once and then kept up to date by the `events` channel; for the whole page, whichever part is shown. */
@@ -40,6 +43,7 @@ export function useAgentsData(api: Api, subscribe: (listener: EventsListener) =>
   latest.current = state;
   const reads = useRef(0);
   const [drafts] = useState(() => new Drafts());
+  const [start] = useState(() => new FirstStart());
 
   const reload = useCallback(() => {
     const read = ++reads.current;
@@ -70,7 +74,7 @@ export function useAgentsData(api: Api, subscribe: (listener: EventsListener) =>
   }, [api]);
 
   const agents = useMemo(() => withAsks(state.agents, state.tasks), [state.agents, state.tasks]);
-  return useMemo(() => ({ ...state, agents, reload, send, drafts }), [state, agents, reload, send, drafts]);
+  return useMemo(() => ({ ...state, agents, reload, send, drafts, start }), [state, agents, reload, send, drafts, start]);
 }
 
 export const AgentsContext = createContext<AgentsData | undefined>(undefined);

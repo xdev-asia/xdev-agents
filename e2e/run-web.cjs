@@ -20,6 +20,8 @@ async function main() {
   let browser;
   try {
     await daemon.projects.add({ path: project });
+    // In place of the Claude Code of this computer, which would be asked whether the account is signed in.
+    daemon.settings.set('claudeExecutable', process.execPath);
     await daemon.accounts.add({ provider: 'claude', name: 'Work' });
     await daemon.terminals.open(cliOptions('lines', ['200'], { name: 'A terminal' }));
 
@@ -28,7 +30,7 @@ async function main() {
 
     // Sign in with the code; the agents come first. On the Terminals page the terminal attaches, shows what its program printed, and takes keys.
     await send('Page.navigate', { url: `http://127.0.0.1:${daemon.port}/#code=${await codeFor(daemon.port, readFileSync(join(data, 'daemon.key')))}` });
-    await shows(/No agents yet/);
+    await shows(/Start an agent/);
     await press('Terminals');
     const screen = () => run(`document.querySelector('.xterm-rows')?.innerText ?? ''`);
     await until(async () => /line 000199/.test(await screen()), 'the screen of the terminal');
@@ -48,7 +50,7 @@ async function main() {
     await until(async () => { await wheel(1_000); return /got 6f6b/.test(await screen()); }, 'the last line after the wheel');
     await shot('terminals-dark');
 
-    const pages = { Agents: /No agents yet/, Terminals: /A terminal/, Accounts: /Work/, Projects: /shop/, Settings: /terminalPort/ };
+    const pages = { Agents: /Start an agent/, Terminals: /A terminal/, Accounts: /Work/, Projects: /shop/, Settings: /terminalPort/ };
     const background = () => run('getComputedStyle(document.body).backgroundColor');
     const dark = await background();
     for (const theme of ['Dark', 'Light']) {

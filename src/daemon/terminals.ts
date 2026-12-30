@@ -14,7 +14,7 @@ import { variables } from '../names';
 import { writePrivateFile } from './private-file';
 import { ensurePtyHost, PtyTerminals, type PtyControlEvent, type PtyControlRequests, type PtyHostClient } from './pty-client';
 import type { Judged, OpenRequest, TerminalInfo, TerminalInput, Typing } from './pty-host';
-import type { TerminalClosed, TerminalEnv } from './pty-protocol';
+import { ptySettings, type PtySettings, type TerminalClosed, type TerminalEnv } from './pty-protocol';
 
 export const terminalRecordsFile = join('state', 'terminals.json');
 
@@ -62,6 +62,8 @@ export interface DaemonTerminalsOptions {
    * One that runs keeps its port.
    */
   hostPort?(): { port: number; orFree?: boolean };
+  /** What the person set for the pty host; a value that does not fit is read as the default. */
+  hostSettings?(): Partial<Record<keyof PtySettings, unknown>>;
 }
 
 export type TerminalsEvent =
@@ -316,10 +318,24 @@ export class DaemonTerminals {
       throw new TerminalsError(503, 'The daemon is stopping.');
     }
     this.client = client;
+    // Not waited for: what is asked next comes after it on the same connection, and one that closes now is this one.
+    void this.tellSettings(client);
     this.options.log(`terminals: connected to the pty host on port ${client.port} (process ${client.pid})`);
     for (const [terminal, input] of inputs) this.onTyped?.(terminal, input);
     this.onHost?.();
     return client;
+  }
+
+  /** The settings changed: the pty host that runs takes them at once. */
+  async settingsChanged(): Promise<void> {
+    if (this.client?.connected) await this.tellSettings(this.client);
+  }
+
+  /** A pty host that does not take them goes on with those it has. */
+  private async tellSettings(client: PtyHostClient): Promise<void> {
+    if (!this.options.hostSettings) return;
+    await client.request('settings', { settings: ptySettings(this.options.hostSettings()) })
+      .catch((error: unknown) => this.options.log(`terminals: the settings did not reach the pty host: ${error instanceof Error ? error.message : String(error)}`));
   }
 
   /**

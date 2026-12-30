@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from 'react';
-import { Banner, Button, DataTable, Dialog, EmptyState, Field, IconButton, PageHeader, StatusDot, Switch, Tag } from '@xdev-asia/ui';
+import { Banner, Button, DataTable, Dialog, EmptyState, IconButton, PageHeader, StatusDot, Switch, Tag } from '@xdev-asia/ui';
 import { appName } from '../names';
 import { useAgents } from './agents-data';
-import { someNames } from './agents-view';
+import { count, someNames } from './agents-view';
 import type { ProjectsAnswer, PublicProject } from './api-types';
 import { ConfirmDialog, Loaded, messageOf, notify, useApi, useLoad, type ConfirmRequest } from './common';
+import { FolderField } from './FolderField';
+import { CommandsDialog } from './RunParts';
 
 function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }): ReactNode {
   const api = useApi();
@@ -12,7 +14,7 @@ function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; onAdded: 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function add(): Promise<void> {
-    if (!path.trim()) { setError('Enter the absolute path of a folder.'); return; }
+    if (!path.trim()) { setError('Choose a folder.'); return; }
     setBusy(true);
     setError('');
     try {
@@ -28,14 +30,14 @@ function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; onAdded: 
   return (
     <Dialog modal title="Add a project" confirmLabel="Add project" busy={busy} onConfirm={() => { void add(); }} onCancel={onClose}>
       <form onSubmit={event => { event.preventDefault(); void add(); }}>
-        <Field
-          label="Path" mono autoFocus value={path} onChange={event => setPath(event.target.value)} error={error || undefined}
-          hint="The absolute path of a folder." placeholder="C:\work\app or /home/me/app"
-        />
+        <FolderField label="Folder" autoFocus value={path} onChange={value => { setPath(value); setError(''); }} error={error || undefined} hint="Browse to it, or type its absolute path." />
       </form>
     </Dialog>
   );
 }
+
+/** What trust in a folder means, in one sentence without its full stop. `what`: how it begins, such as `Trusting shop`. */
+export const trustMeans = (what: string): string => `${what} lets agents start in this folder, lets ${appName} add its hooks and the status line that reads the quota to Claude Code there, and lets terminals open with bypass permissions, where a CLI changes files and runs commands without asking first`;
 
 /** What a person agrees to with the trust of a project, or gives up; also shown where an agent needs it. */
 export function trustBody(project: PublicProject): ReactNode {
@@ -43,13 +45,16 @@ export function trustBody(project: PublicProject): ReactNode {
     <p>{project.name} goes back to untrusted. Agents can no longer start there, and a terminal can no longer open there with bypass permissions. What runs now goes on.</p>
   ) : (
     <>
-      <p>
-        Trusting {project.name} lets agents start in this folder, lets {appName} add its hooks and the status line that reads the quota to Claude Code
-        there, and lets terminals open with bypass permissions, where a CLI changes files and runs commands without asking first.
-      </p>
+      <p>{trustMeans(`Trusting ${project.name}`)}.</p>
       <p>Trust a folder only when you know what is in it, as you would before running its scripts.</p>
     </>
   );
+}
+
+/** `1 set-up command · 2 checks`; empty when none are set. */
+function commandCounts({ commands }: PublicProject): string {
+  const { setup = [], checks = [] } = commands ?? {};
+  return [setup.length ? count(setup.length, 'set-up command') : '', checks.length ? count(checks.length, 'check') : ''].filter(Boolean).join(' · ');
 }
 
 export function ProjectsPage(): ReactNode {
@@ -58,6 +63,7 @@ export function ProjectsPage(): ReactNode {
   const { state, reload } = useLoad(() => api.get<ProjectsAnswer>('/api/projects'), []);
   const [adding, setAdding] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  const [commands, setCommands] = useState<string>();
 
   function askTrust(project: PublicProject): void {
     const trust = !project.trusted;
@@ -119,8 +125,7 @@ export function ProjectsPage(): ReactNode {
               empty={(
                 <EmptyState
                   size="center" icon="folder" title="No projects yet"
-                  hint="Add the folder of one to let agents work in it."
-                  actions={<Button variant="primary" icon="plus" onClick={() => setAdding(true)}>Add project</Button>}
+                  hint="Add the folder of one with Add project, to let agents work in it."
                 />
               )}
               columns={[
@@ -133,6 +138,7 @@ export function ProjectsPage(): ReactNode {
                         {project.missing ? <Tag tone="warn">Missing</Tag> : null}
                       </span>
                       <span className="app-muted app-mono app-path">{project.path}</span>
+                      {project.commandsProblem ? <span className="app-muted">Its commands could not be read</span> : commandCounts(project) ? <span className="app-muted">{commandCounts(project)}</span> : null}
                     </div>
                   )
                 },
@@ -147,7 +153,17 @@ export function ProjectsPage(): ReactNode {
                 },
                 {
                   key: 'actions', header: <span className="x-sr-only">Actions</span>, label: 'Actions', width: 'min', align: 'end', sticky: 'end',
-                  cell: project => <IconButton icon="trash" tone="danger" label={`Remove ${project.name}`} onClick={() => askRemove(project)} />
+                  cell: project => (
+                    <span className="app-row-actions">
+                      <Button
+                        size="sm" aria-label={`Commands of ${project.name}`} disabled={!project.trusted || project.missing}
+                        title={project.trusted ? undefined : 'Only in a trusted project'} onClick={() => setCommands(project.path)}
+                      >
+                        Commands…
+                      </Button>
+                      <IconButton icon="trash" tone="danger" label={`Remove ${project.name}`} onClick={() => askRemove(project)} />
+                    </span>
+                  )
                 }
               ]}
             />
@@ -155,6 +171,7 @@ export function ProjectsPage(): ReactNode {
         )}
       </Loaded>
       {adding ? <AddProjectDialog onClose={() => setAdding(false)} onAdded={reload} /> : null}
+      {commands === undefined ? null : <CommandsDialog path={commands} onSaved={reload} onClose={() => setCommands(undefined)} />}
       {confirm ? <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} /> : null}
     </>
   );

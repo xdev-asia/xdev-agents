@@ -5,6 +5,8 @@
 export const appName = 'xDev Agents';
 /** The command, and the name of the npm package. */
 export const commandName = 'xdev-agents';
+/** The desktop app for the system, as electron-builder.config.cjs has it: Windows shows notifications only of an app it knows by its id. */
+export const appId = 'asia.xdev.agents';
 export const issuesUrl = 'https://github.com/xdev-asia/xdev-agents/issues';
 
 /** The page and its API on 127.0.0.1; a busy port falls back to a free one. */
@@ -34,15 +36,24 @@ export const variables = {
   /** The program that writes the events of an agent, and the file it appends to. */
   eventHook: variable('EVENT_HOOK'),
   eventFile: variable('EVENT_FILE'),
+  /** The program that tells an agent of the shared memory when its conversation begins, and the file with what it says. */
+  memoryHook: variable('MEMORY_HOOK'),
+  memoryFile: variable('MEMORY_FILE'),
+  /** The folder of the project, for the commands that prepare and check a worktree of it. */
+  project: variable('PROJECT'),
   conptyDll: variable('CONPTY_DLL'),
   /** For tests: `none` makes every terminal library fail to load. */
   testPtyModules: variable('TEST_PTY_MODULES')
 } as const;
 
 /** What the page keeps in the browser. */
-export const storageKeys = { session: `${commandName}.session`, theme: `${commandName}.theme`, screenReader: `${commandName}.screen-reader` } as const;
+export const storageKeys = { session: `${commandName}.session`, theme: `${commandName}.theme`, screenReader: `${commandName}.screen-reader`, notify: `${commandName}.notify` } as const;
 /** The desktop app adds this to its user agent, and the page then names the app menu in place of the command. */
 export const desktopMarker = 'xDevAgentsDesktop';
+/** The scheme of the app's own pages in the desktop app. */
+export const desktopScheme = `${commandName}-app`;
+/** With `window.open` of this address the page asks the desktop app to bring its window to the front. Nothing opens. */
+export const showWindowUrl = `${desktopScheme}://action/show`;
 
 /** The WebSocket subprotocols: a browser cannot add headers to a WebSocket, so the secret and the ticket travel in them. */
 export const protocols = {

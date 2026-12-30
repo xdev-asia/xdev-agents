@@ -1,7 +1,8 @@
 // Stands in for an AI CLI inside a pty for the pty host tests (test/daemon-pty-*.test.cjs). The first argument picks the mode:
 // - echo [args...]: prints "ready COLSxROWS", "argv JSON", and for each name in XDEV_PTY_ENV_CHECK (comma separated)
 //   "env NAME=set|unset"; then, in raw mode, prints "got HEX" for each input chunk, "size COLSxROWS" on a resize or on "?",
-//   and the text of each input chunk as "text TEXT" when it is printable. Stays until killed.
+//   and the text of each input chunk as "text TEXT" when it is printable. Stays until killed. With the arguments "auth status" it answers as
+//   Claude Code does and ends.
 // - lines N: prints N lines "line 000000" ..., then behaves as echo.
 // - flood MB: writes MB megabytes of 100-byte lines as fast as the terminal takes them, then "flood done MS"; stays.
 // - progress FILE: writes without end and keeps the count of bytes written in FILE (every 25 ms), so a test can see it stop.
@@ -36,7 +37,8 @@ function echo() {
   stay();
 }
 
-if (mode === 'echo') echo();
+if (mode === 'echo' && rest.join(' ') === 'auth status') out('{"loggedIn": true}\n');
+else if (mode === 'echo') echo();
 else if (mode === 'lines') {
   // lines N: prints N numbered lines, then behaves as echo.
   const count = Number(rest.shift() ?? 100);

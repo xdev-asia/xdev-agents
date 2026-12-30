@@ -7,6 +7,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { isTrusted, trustFile } from './accounts';
+import type { CommandLists } from './agent-types';
+import { checkedCommands, ProjectCommands } from './project-commands';
 import { writePrivateFile } from './private-file';
 
 export const projectsFile = 'projects.json';
@@ -28,6 +30,10 @@ export interface PublicProject {
   trusted: boolean;
   /** The folder is gone, or did not answer. */
   missing: boolean;
+  /** What runs in the worktrees of its agents; absent when nothing is set. */
+  commands?: CommandLists;
+  /** Why `commands` is not known. */
+  commandsProblem?: string;
 }
 
 export interface ProjectWarning {
@@ -46,7 +52,7 @@ export interface DaemonProjectsOptions {
 }
 
 /** Whether two paths are one, compared lexically, and without case on Windows. */
-function samePath(a: string, b: string): boolean {
+export function samePath(a: string, b: string): boolean {
   const normal = (value: string) => process.platform === 'win32' ? resolve(value).toLowerCase() : resolve(value);
   return normal(a) === normal(b);
 }
@@ -62,10 +68,12 @@ function readObject(file: string): { value: Record<string, unknown>; bad: boolea
 export class DaemonProjects {
   private readonly projects: string;
   private readonly trustPath: string;
+  private readonly commands: ProjectCommands;
 
   constructor(private readonly options: DaemonProjectsOptions) {
     this.projects = join(options.dataFolder, projectsFile);
     this.trustPath = join(options.dataFolder, trustFile);
+    this.commands = new ProjectCommands(options.dataFolder, samePath);
   }
 
   async list(): Promise<{ projects: PublicProject[]; warnings: ProjectWarning[] }> {
@@ -96,7 +104,32 @@ export class DaemonProjects {
       const next = without(value.folders, path);
       if (next.length !== value.folders.length) writePrivateFile(this.trustPath, JSON.stringify({ ...value, folders: next }, null, 2));
     }
+    // Nor do its commands: they would run again when the folder is added another time.
+    try {
+      this.commands.set(path, { setup: [], checks: [] });
+    } catch { /* The file cannot be read, so nothing runs by it, and it is not changed. */ }
     return { removed: true };
+  }
+
+  /** `{path, setup: string[], checks: string[]}`. They run without a question, so only in a trusted project. */
+  async setCommands(body: Record<string, unknown>): Promise<{ project: PublicProject }> {
+    const path = this.known(body.path);
+    let lists: CommandLists;
+    try { lists = checkedCommands(body); } catch (error) { throw new ProjectsError(400, (error as Error).message); }
+    if (!isTrusted(this.options.dataFolder, path)) throw new ProjectsError(403, 'Trust this project before commands run in it.');
+    // Read first, so that a file that cannot be read is refused in the same words everywhere.
+    this.commandsOf(path);
+    this.commands.set(path, lists);
+    return { project: await this.view(path) };
+  }
+
+  /** The commands of a project. A refusal when they cannot be read. */
+  commandsOf(path: string): CommandLists {
+    try {
+      return this.commands.of(path);
+    } catch (error) {
+      throw new ProjectsError(409, (error as Error).message);
+    }
   }
 
   /** Adds the project's folder to `trust.json`, or takes it out of it; a folder trusted through a parent stays trusted. */
@@ -112,6 +145,9 @@ export class DaemonProjects {
     if (existsSync(this.trustPath) || folders.length) writePrivateFile(this.trustPath, JSON.stringify({ ...value, folders }, null, 2));
     return { project: await this.view(path) };
   }
+
+  /** The paths of all projects, as they are kept. */
+  all(): string[] { return this.paths(); }
 
   /** The path of a project the person added (404 for any other), as it is kept in projects.json. */
   known(value: unknown): string {
@@ -138,7 +174,14 @@ export class DaemonProjects {
 
   private async view(path: string): Promise<PublicProject> {
     const missing = !await this.isFolder(path);
-    return { path, name: basename(path) || path, trusted: !missing && isTrusted(this.options.dataFolder, path), missing };
+    let own: Pick<PublicProject, 'commands' | 'commandsProblem'> = {};
+    try {
+      const commands = this.commandsOf(path);
+      if (commands.setup.length || commands.checks.length) own = { commands };
+    } catch (error) {
+      own = { commandsProblem: (error as Error).message };
+    }
+    return { path, name: basename(path) || path, trusted: !missing && isTrusted(this.options.dataFolder, path), missing, ...own };
   }
 
   /** Two projects that are one folder would each have agents that overwrite the other's work, so the page says so. */

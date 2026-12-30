@@ -12,6 +12,7 @@ const { waitUntil, client } = harness;
 const { DaemonAccounts } = require('../dist/daemon/accounts.js');
 const { AgentsError } = require('../dist/daemon/agent-types.js');
 const { DaemonAgents } = require('../dist/daemon/agents.js');
+const { CommandRuns } = require('../dist/daemon/command-runs.js');
 const { loadOrCreateKey } = require('../dist/daemon/auth.js');
 const { DaemonProjects } = require('../dist/daemon/projects.js');
 const { DaemonSettings } = require('../dist/daemon/settings.js');
@@ -113,10 +114,13 @@ async function world(options = {}) {
     lost: agent => tools.lostOnes.has(agent), revoke: agent => { calls.push(['revoke', agent]); },
   };
   const sender = { holds: new Map(), silentOnes: new Set(), hold: agent => sender.holds.get(agent), silent: agent => sender.silentOnes.has(agent), forget: agent => { calls.push(['sender forgets', agent]); } };
+  const signIns = { out: new Set(), looks: [], look: account => { signIns.looks.push(account); }, signedOut: account => signIns.out.has(account) };
   const alive = new Set(), told = [], log = [], launches = [];
+  const runs = new CommandRuns({ dataFolder: data, log: line => log.push(line), graceMs: 300 });
+  runs.onChange = agent => w.agents.changed(agent);
   const make = more => {
     const agents = new DaemonAgents({
-      dataFolder: data, accounts, projects, terminals, worktrees: trees, events, tools, sender, log: line => log.push(line), now: () => clock.now,
+      dataFolder: data, accounts, projects, terminals, worktrees: trees, events, tools, sender, signIns, runs, log: line => log.push(line), now: () => clock.now,
       launchFiles: (agent, capture) => {
         launches.push([agent, capture]);
         return { settingsFile: join(data, 'settings-of-agent.json'), env: { XDEV_AGENTS_EVENT_FILE: join(data, 'events') }, args: ['--given'] };
@@ -129,8 +133,8 @@ async function world(options = {}) {
   };
   const claude = (await accounts.add({ provider: 'claude', name: 'Work' })).id, codex = (await accounts.add({ provider: 'codex', name: 'Cx' })).id;
   const w = {
-    data, project, projects, accounts, terminals, events, trees, tools, sender, clock, alive, told, log, launches, calls, make, claude, codex,
-    file: join(data, 'state', 'agents.json'), agents: make(),
+    data, project, projects, accounts, terminals, events, trees, tools, sender, signIns, runs, clock, alive, told, log, launches, calls, make, claude, codex,
+    file: join(data, 'state', 'agents.json'), agents: undefined,
     kept: () => JSON.parse(readFileSync(join(data, 'state', 'agents.json'), 'utf8')).agents,
     add: async body => (await w.agents.add({ name: 'backend', account: claude, project, ...body })).agent,
     start: async agent => (await w.agents.start({ agent })).agent, stop: async agent => (await w.agents.stop({ agent })).agent,
@@ -141,15 +145,27 @@ async function world(options = {}) {
       writeFileSync(join(configDir, 'projects', 'work', `${session}.jsonl`), '{}\n');
       return join(configDir, 'projects', 'work', `${session}.jsonl`);
     },
-    end() { w.agents.dispose(); for (const path of [data, bin, project]) remove(path); },
+    /** The command for a script of Node.js. */
+    node(script) {
+      const file = join(bin, `command-${scripts++}.cjs`);
+      writeFileSync(file, script);
+      return `"${process.execPath}" "${file}"`;
+    },
+    /** A command that ends with `code` when the file `gate` is there. */
+    gated: (gate, code = 0) => w.node(`const { existsSync } = require('fs'); (function look() { if (existsSync(${JSON.stringify(gate)})) process.exitCode = ${code}; else setTimeout(look, 10); })();`),
+    commands: (setup, checks = []) => projects.setCommands({ path: project, setup, checks }),
+    shown: async id => (await w.agents.list()).agents.find(agent => agent.id === id),
+    async end() { w.agents.dispose(); await runs.dispose(); for (const path of [data, bin, project]) remove(path); },
   };
+  let scripts = 0;
+  w.agents = make();
   return w;
 }
 
 /** A test with a world of its own, which is gone afterwards. */
 const given = (name, work, options) => test(name, { timeout: 30_000 }, async () => {
   const w = await world(options);
-  try { await work(w); } finally { w.end(); }
+  try { await work(w); } finally { await w.end(); }
 });
 
 describe('an agent is made', () => {
@@ -177,6 +193,12 @@ describe('an agent is made', () => {
     w.trees.create = async () => undefined;
     const noGit = await w.add({ name: 'two' });
     assert.deepEqual([noGit.folder, 'worktree' in noGit], [w.project, false]);
+    const { create } = w.trees;
+    w.trees.create = async () => ({ folder: w.project, worktree: { repo: w.project, path: w.project, branch: 'xdev/agent/three', base: 'c0' }, note: 'A file was not copied.' });
+    const noted = await w.agents.add({ name: 'three', account: w.claude, project: w.project });
+    assert.deepEqual([noted.note, 'note' in noted.agent], ['A file was not copied.', false]);
+    w.trees.create = create;
+    assert.equal('note' in await w.agents.add({ name: 'four', account: w.claude, project: w.project }), false);
   });
 
   given('only from good values, a known project and account, and a name that is free in the project', async w => {
@@ -513,6 +535,217 @@ describe('the end of a run', () => {
   });
 });
 
+describe('the set-up of a worktree', () => {
+  const states = async (w, id) => { const { setup, status, terminal } = await w.shown(id); return [setup?.state, setup?.due, status.state, terminal]; };
+  const over = (w, id, state) => waitUntil(() => w.runs.last(id, 'setup')?.state === state, 8_000, `the set-up to be ${state}`);
+  const opened = (w, count = 1) => waitUntil(() => w.terminals.opened.length === count, 8_000, 'the terminal');
+
+  given('runs at the first start, in the worktree, and the agent starts by itself when it passed; the next start runs none', async w => {
+    const gate = join(w.data, 'gate');
+    await w.commands([w.node('require("fs").appendFileSync("ready", process.env.XDEV_AGENTS_PROJECT + "\\n")'), w.gated(gate)]);
+    const { id, folder: own, setup } = await w.add();
+    assert.equal(setup, undefined, 'nothing runs before the first start');
+    const agent = await w.start(id);
+    assert.deepEqual([agent.terminal, agent.setup.state, agent.setup.due, agent.setup.commands.length], [undefined, 'running', true, 2]);
+    await waitUntil(() => w.runs.last(id, 'setup').commands[1].state === 'running', 8_000, 'the second command');
+    assert.equal(w.terminals.opened.length, 0);
+    assert.ok(w.told.some(({ agent: told }) => told?.setup?.state === 'running'), 'the page hears of it');
+    writeFileSync(gate, '');
+    await opened(w);
+    assert.equal(readFileSync(join(own, 'ready'), 'utf8'), `${w.project}\n`);
+    await waitUntil(async () => (await w.shown(id)).terminal, 8_000, 'the start');
+    assert.deepEqual((await states(w, id)).slice(0, 2), ['passed', undefined]);
+    await w.stop(id);
+    await w.start(id);
+    assert.equal(readFileSync(join(own, 'ready'), 'utf8'), `${w.project}\n`, 'it ran once');
+  });
+
+  given('that failed starts nothing; another start runs it from its first command, and one that is told to starts without it', async w => {
+    const good = join(w.data, 'good'), count = w.node('require("fs").appendFileSync("count", "x")');
+    await w.commands([count, w.node(`process.exitCode = require('fs').existsSync(${JSON.stringify(good)}) ? 0 : 4;`)]);
+    const one = await w.add(), two = await w.add({ name: 'two' });
+    for (const { id } of [one, two]) { await w.start(id); await over(w, id, 'failed'); }
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual([w.terminals.opened.length, await states(w, one.id)], [0, ['failed', true, 'stopped', undefined]]);
+    assert.equal((await w.shown(one.id)).setup.commands[1].code, 4);
+    assert.deepEqual((await w.make().list()).agents[0].setup.due, true, 'the next daemon knows it too');
+
+    assert.equal((await w.agents.start({ agent: two.id, anyway: true })).agent.terminal, 't1');
+    assert.deepEqual(await states(w, two.id), ['failed', undefined, 'unknown', 't1'], 'it is no longer asked about');
+    await w.stop(two.id);
+    assert.equal((await w.start(two.id)).terminal, 't2');
+    await assert.rejects(w.agents.start({ agent: one.id, anyway: 'yes' }), refused(400, /anyway/));
+
+    writeFileSync(good, '');
+    await w.start(one.id);
+    await opened(w, 3);
+    assert.equal(readFileSync(join(one.folder, 'count'), 'utf8'), 'xx');
+  });
+
+  given('is ended by a stop, and by a remove, and the agent does not start then', async w => {
+    await w.commands([w.gated(join(w.data, 'never'))]);
+    const { id } = await w.add();
+    await w.start(id);
+    const again = await w.start(id);
+    assert.equal(again.setup.state, 'running', 'a second start waits for the same set-up');
+    assert.deepEqual([(await w.stop(id)).setup.state, w.runs.active(id)], ['stopped', undefined]);
+    await w.start(id);
+    assert.deepEqual(await w.agents.remove({ agent: id }), { removed: true });
+    assert.deepEqual([w.runs.active(id), w.runs.last(id, 'setup'), w.agents.all()], [undefined, undefined, []]);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual([w.terminals.opened.length, w.log], [0, []]);
+  });
+
+  given('is ended with the daemon, whose next one runs it again at the start', async w => {
+    await w.commands([w.gated(join(w.data, 'gate'))]);
+    const { id } = await w.add();
+    await w.start(id);
+    w.agents.dispose();
+    await w.runs.dispose();
+    writeFileSync(join(w.data, 'gate'), '');
+    const runs = new CommandRuns({ dataFolder: w.data, log: line => w.log.push(line) });
+    w.agents = w.make({ runs });
+    assert.deepEqual(await states(w, id), ['stopped', true, 'stopped', undefined]);
+    await w.start(id);
+    await opened(w);
+    await runs.dispose();
+  });
+
+  given('runs nothing without trust in the project, and starts nothing when the trust or the account went meanwhile', async w => {
+    const gate = join(w.data, 'gate'), made = join(w.data, 'made');
+    await w.commands([w.node(`require('fs').writeFileSync(${JSON.stringify(made)}, '')`), w.gated(gate)]);
+    const { id } = await w.add();
+    await w.projects.trust({ path: w.project, trusted: false });
+    await assert.rejects(w.start(id), refused(403, /Trust this project/));
+    assert.equal(existsSync(made), false);
+    await w.projects.trust({ path: w.project, trusted: true });
+    await w.start(id);
+    await w.projects.trust({ path: w.project, trusted: false });
+    writeFileSync(gate, '');
+    await waitUntil(async () => /did not start.*Trust this project/.test((await w.shown(id)).status.detail), 8_000, 'the reason');
+    await w.projects.trust({ path: w.project, trusted: true });
+    rmSync(gate);
+    const two = (await w.add({ name: 'two' })).id;
+    await w.start(two);
+    await w.accounts.remove({ account: w.claude });
+    writeFileSync(gate, '');
+    await waitUntil(async () => /did not start.*was removed/.test((await w.shown(two)).status.detail), 8_000, 'the reason');
+    assert.equal(w.terminals.opened.length, 0);
+  });
+
+  given('is none for an agent in the folder of the project, one that was made before, and a project without commands', async w => {
+    const bare = await w.add({ name: 'bare' });
+    assert.equal((await w.start(bare.id)).terminal, 't1');
+    await w.commands([w.node('process.exitCode = 1;')]);
+    const inside = await w.add({ name: 'inside', worktree: false });
+    assert.equal((await w.start(inside.id)).terminal, 't2');
+    await w.stop(bare.id);
+    assert.equal((await w.start(bare.id)).terminal, 't3', 'its first start was before the commands');
+    const old = await w.add({ name: 'old' });
+    writeFileSync(w.file, JSON.stringify({ version: 1, agents: w.kept().map(({ setupDue: _due, ...kept }) => kept) }));
+    w.agents = w.make();
+    assert.equal((await w.start(old.id)).terminal, 't4');
+  });
+
+  given('can be run again for a stopped agent, and does not start it', async w => {
+    await w.commands([w.node('require("fs").appendFileSync("count", "x")')]);
+    const { id, folder: own } = await w.add(), inside = await w.add({ name: 'inside', worktree: false });
+    await w.start(id);
+    await opened(w);
+    await waitUntil(async () => (await w.shown(id)).terminal, 8_000, 'the start');
+    await assert.rejects(w.agents.setUp({ agent: id }), refused(409, /runs already|Stop backend first/));
+    await w.stop(id);
+    assert.equal((await w.agents.setUp({ agent: id })).agent.setup.state, 'running');
+    await over(w, id, 'passed');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual([readFileSync(join(own, 'count'), 'utf8'), w.terminals.opened.length, await states(w, id)], ['xx', 1, ['passed', undefined, 'stopped', undefined]]);
+    await assert.rejects(w.agents.setUp({ agent: inside.id }), refused(409, /folder of the project/));
+    await w.commands([w.node('process.exitCode = 1;')]);
+    await w.agents.setUp({ agent: id });
+    await over(w, id, 'failed');
+    assert.equal((await w.shown(id)).setup.due, true, 'a set-up that failed is asked about, also of an agent that ran before');
+    await w.commands([]);
+    await assert.rejects(w.agents.setUp({ agent: id }), refused(409, /No set-up/));
+  });
+
+  given('of a project whose commands cannot be read is not left out in silence', async w => {
+    await w.commands(['a']);
+    const { id } = await w.add();
+    writeFileSync(join(w.data, 'commands.json'), '{');
+    await assert.rejects(w.start(id), refused(409, /commands\.json cannot be read/));
+    assert.equal((await w.agents.start({ agent: id, anyway: true })).agent.terminal, 't1');
+  });
+
+  given('has an output, which is text of the programs and only given on demand', async w => {
+    await w.commands([w.node('console.log("<b>hello</b>")')]);
+    const { id } = await w.add();
+    assert.deepEqual(await w.agents.output({ agent: id, kind: 'setup' }), { output: [] });
+    await w.start(id);
+    await opened(w);
+    const { run, output } = await w.agents.output({ agent: id, kind: 'setup' });
+    assert.deepEqual([run.state, output[0].text], ['passed', '<b>hello</b>\n']);
+    assert.equal(JSON.stringify(await w.agents.list()).includes('hello</b>'), false);
+    for (const kind of [undefined, '../x', 'constructor']) await assert.rejects(w.agents.output({ agent: id, kind }), refused(400, /kind/));
+    await assert.rejects(w.agents.output({ agent: other, kind: 'setup' }), refused(404, /No such agent/));
+  });
+});
+
+describe('the model of an agent', () => {
+  const model = w => / --model (\S+)/.exec(` ${w.terminals.args()}`)?.[1];
+
+  given('is given at every start, before the session, and missing where none was chosen', async w => {
+    const { id, model: chosen } = await w.add({ model: 'opus' }), plain = await w.add({ name: 'plain' });
+    assert.deepEqual([chosen, w.kept()[0].model, 'model' in plain, 'model' in w.kept()[1]], ['opus', 'opus', false, false]);
+    await w.start(id);
+    assert.match(w.terminals.args(), /--given --model opus --mcp-config \S+ --session-id/);
+    const [{ sessionId }] = w.kept();
+    await w.conversation(sessionId);
+    await w.stop(id);
+    await w.start(id);
+    assert.ok(w.terminals.args().endsWith(`--resume ${sessionId}`));
+    assert.equal(model(w), 'opus', 'also when the conversation goes on');
+    await w.start(plain.id);
+    assert.equal(model(w), undefined);
+  });
+
+  given('changes from the next start on, and can be taken away again', async w => {
+    const { id } = await w.add();
+    await w.start(id);
+    const { agent } = await w.agents.change({ agent: id, model: 'claude-sonnet-5-6[1m]' });
+    assert.deepEqual([agent.model, agent.terminal, w.terminals.opened.length], ['claude-sonnet-5-6[1m]', 't1', 1], 'the one that runs is left alone');
+    await w.stop(id);
+    await w.start(id);
+    assert.equal(model(w), 'claude-sonnet-5-6[1m]');
+    assert.equal((await w.agents.change({ agent: id, name: 'api' })).agent.model, 'claude-sonnet-5-6[1m]', 'a new name leaves it');
+    assert.equal('model' in (await w.agents.change({ agent: id, model: null })).agent, false);
+    assert.equal('model' in w.kept()[0], false);
+    await w.stop(id);
+    await w.start(id);
+    assert.equal(model(w), undefined);
+  });
+
+  given('is refused when it could be read as another option, has a space or is too long, and for another CLI than Claude Code', async w => {
+    const { id } = await w.add({ model: 'a'.repeat(100) }), codex = await w.add({ name: 'cx', account: w.codex });
+    for (const bad of ['-x', '--dangerously-skip-permissions', '', ' opus', 'o pus', 'opus\n', 'a"b', "a'b", 'a'.repeat(101), 5, {}, ['opus']]) {
+      await assert.rejects(w.add({ name: 'x', model: bad }), refused(400, /model must/), JSON.stringify(bad));
+      await assert.rejects(w.agents.change({ agent: id, model: bad }), refused(400, /model must/), JSON.stringify(bad));
+    }
+    await assert.rejects(w.add({ name: 'x', account: w.codex, model: 'opus' }), refused(400, /Only a Claude Code agent .* Codex/));
+    await assert.rejects(w.agents.change({ agent: codex.id, model: 'opus' }), refused(400, /Only a Claude Code agent/));
+    assert.equal(w.kept().length, 2);
+    writeFileSync(w.file, JSON.stringify({ version: 1, agents: w.kept().map(kept => ({ ...kept, model: '--x' })) }));
+    assert.deepEqual(w.make().all(), [], 'nor from the file');
+  });
+
+  given('of the last turn is told as the events have it', async w => {
+    const { id } = await w.add({ model: 'opus' }), used = async () => (await w.agents.list()).agents[0].modelUsed;
+    assert.equal(await used(), undefined);
+    await w.start(id);
+    w.events.set(id, { state: 'idle', since: w.clock.now, model: 'claude-haiku-5-5' });
+    assert.equal(await used(), 'claude-haiku-5-5');
+  });
+});
+
 describe('an agent changes and goes', () => {
   given('its name and its mark as leader change; the branch keeps its name', async w => {
     const { id } = await w.add();
@@ -522,7 +755,7 @@ describe('an agent changes and goes', () => {
     assert.equal(w.agents.find(id).leader, true);
     assert.equal((await w.agents.change({ agent: id, name: 'API' })).agent.leader, true, 'its own name in other letters');
     await assert.rejects(w.agents.change({ agent: id, name: 'Web' }), refused(409, /named Web already/));
-    await assert.rejects(w.agents.change({ agent: id }), refused(400, /name or leader/));
+    await assert.rejects(w.agents.change({ agent: id }), refused(400, /name, leader or model/));
     await assert.rejects(w.agents.change({ agent: id, leader: 1 }), refused(400, /leader must be/));
     assert.deepEqual(w.kept().map(kept => [kept.name, kept.leader]), [['API', true], ['web', false]]);
   });
@@ -622,6 +855,28 @@ describe('what the page hears', () => {
     w.events.set(id, { state: 'stopped', since: w.clock.now + 7 });
     assert.equal(w.agents.status(id).state, 'stopped', 'the session ended, and the terminal is about to');
     assert.deepEqual(w.agents.status('nobody'), { state: 'stopped', since: 0 });
+  });
+
+  given('that its account is not signed in, while it runs and did nothing that shows otherwise', async w => {
+    const { id } = await w.add(), seen = async () => (await w.agents.list()).agents[0].signedOut;
+    w.signIns.out.add(w.claude);
+    assert.equal(await seen(), undefined, 'it does not run');
+    assert.deepEqual(w.signIns.looks, []);
+    assert.equal((await w.start(id)).signedOut, true, 'nothing is heard of it yet');
+    assert.deepEqual(w.signIns.looks, [w.claude]);
+    const at = w.clock.now + 1, shown = [['idle', undefined, true], ['working', undefined, undefined], ['idle', 'error', true], ['idle', 'answer', undefined], ['needs', undefined, undefined], ['limit', undefined, undefined], ['idle', 'interrupt', true]];
+    for (const [state, ended, expected] of shown) {
+      w.events.set(id, { state, since: at, ...(ended ? { ended } : {}) });
+      assert.equal(await seen(), expected, `${state} ${ended}`);
+    }
+    w.signIns.out.clear();
+    assert.equal(await seen(), undefined);
+    // A daemon that starts while the agent runs asks as well.
+    w.signIns.looks.length = 0;
+    const next = w.make();
+    await next.connected();
+    assert.deepEqual(w.signIns.looks, [w.claude]);
+    next.dispose();
   });
 
   given('nothing of an agent after its removal, also when a change of it was on the way', async w => {

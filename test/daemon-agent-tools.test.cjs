@@ -135,6 +135,20 @@ test('xdev_agents_list gives the agents of the project with little about each', 
   });
 });
 
+test('xdev_agents_list tells of an agent whose worktree gets ready, and of one whose set-up failed', { timeout: 10_000 }, async t => {
+  const { tools, agents } = await serve(t), lead = await connect(t, tools.configFor('a-lead')), web = agents.find('a-web');
+  const states = [];
+  for (const setup of [{ state: 'waiting', due: true }, { state: 'running', due: true }, { state: 'failed', due: true }, { state: 'stopped', due: true }, { state: 'failed' }, { state: 'passed' }]) {
+    web.setup = setup;
+    states.push((await lead.ok('xdev_agents_list')).agents.find(({ id }) => id === 'a-web').state);
+  }
+  const plain = states.at(-1);
+  assert.deepEqual(states, ['preparing', 'preparing', 'setupFailed', plain, plain, plain]);
+  assert.ok(!['preparing', 'setupFailed'].includes(plain), plain);
+  const { description } = (await lead.tools()).find(tool => tool.name === 'xdev_agents_list');
+  for (const state of ['preparing', 'setupFailed']) assert.ok(description.includes(`\`${state}\``), state);
+});
+
 test('xdev_tasks_list gives the open tasks of the project, the own ones first, and one task in full', { timeout: 10_000 }, async t => {
   const mine = { kind: 'agent', id: 'a-lead', name: 'lead' };
   const long = 'r'.repeat(5_000);

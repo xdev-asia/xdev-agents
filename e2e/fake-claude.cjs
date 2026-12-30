@@ -4,11 +4,23 @@
 // What it does with a prompt is in the prompt: ASK opens a dialog first, SLOW works for a second, LEAD gives a task to every other agent of the
 // project and closes them when they are done, FAIL ends the turn with an error, QUIET ends it without a report, QUICK takes no time. Any other
 // task is reported as done.
+// REMEMBER <json> proposes a memory and RECALL <words> looks for one; what the start hook tells goes to the log as `told`.
+// `auth status` says that the account is signed in, unless its folder has a file `signed-out`.
 // Each key it gets goes to the file of FAKE_CLAUDE_LOG with what it was doing at that moment.
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { appendFileSync, mkdirSync, readFileSync } = require('node:fs');
+const { appendFileSync, existsSync, mkdirSync, readFileSync } = require('node:fs');
+const { homedir } = require('node:os');
 const { join } = require('node:path');
+
+/** The folder of the sign-in. The daemon leaves the variable out for `~/.claude`, which is where Claude Code looks without it. */
+const home = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude');
+
+if (process.argv[2] === 'auth' && process.argv[3] === 'status') {
+  const loggedIn = !existsSync(join(home, 'signed-out'));
+  process.stdout.write(`${JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none' }, null, 2)}\n`);
+  process.exit(loggedIn ? 0 : 1);
+}
 
 const argument = name => { const at = process.argv.indexOf(name); return at < 0 ? undefined : process.argv[at + 1]; };
 const settings = JSON.parse(readFileSync(argument('--settings'), 'utf8'));
@@ -24,7 +36,13 @@ function hook(event, more = {}) {
   const matches = matcher => !matcher || new RegExp(`^(?:${matcher})$`).test(more.notification_type ?? '');
   return Promise.all((settings.hooks?.[event] ?? []).filter(group => matches(group.matcher)).flatMap(group => group.hooks).map(({ command, shell, async: background }) => new Promise(resolve => {
     const child = shell === 'powershell' ? spawn('powershell.exe', ['-NoProfile', '-Command', command]) : spawn(command, { shell: process.platform === 'win32' ? 'bash' : '/bin/sh' });
-    child.once('close', resolve);
+    let said = '';
+    child.stdout.setEncoding('utf8').on('data', text => { said += text; });
+    child.once('close', () => {
+      const context = !background && said ? JSON.parse(said).hookSpecificOutput?.additionalContext : undefined;
+      if (context) log({ told: context, source: more.source, ownMemory: settings.autoMemoryEnabled });
+      resolve();
+    });
     child.once('error', resolve);
     child.stdin.end(input);
     if (background) resolve();
@@ -62,7 +80,7 @@ async function turn(prompt) {
   state = 'working';
   promptId = randomUUID();
   // The file of the conversation, by which a start knows that it can be resumed.
-  const conversation = join(process.env.CLAUDE_CONFIG_DIR, 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'));
+  const conversation = join(home, 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'));
   mkdirSync(conversation, { recursive: true });
   appendFileSync(join(conversation, `${session}.jsonl`), `${JSON.stringify({ type: 'user', sessionId: session, message: { content: prompt } })}\n`);
   await hook('UserPromptSubmit', { prompt });
@@ -85,6 +103,9 @@ async function turn(prompt) {
   if (/\bSLOW\b/.test(prompt)) await sleep(1_000);
   if (/\bFAIL\b/.test(prompt)) { state = 'idle'; await hook('StopFailure', { error: 'authentication_failed', last_assistant_message: 'Please run /login' }); return; }
   if (/\bLEAD\b/.test(prompt)) await lead();
+  const [, fact] = /\bREMEMBER (\{.*\})/.exec(prompt) ?? [], [, words] = /\bRECALL (.+)/.exec(prompt) ?? [];
+  if (fact) await call('xdev_remember', JSON.parse(fact));
+  if (words) for (const { id } of (await call('xdev_search', { words }))?.found ?? []) await call('xdev_read', { id });
   if (tools && /^Task: /.test(prompt) && !/\bQUIET\b/.test(prompt)) await call('xdev_task_report', { kind: 'done', text: 'It is done.' });
   state = 'idle';
   out('ready');

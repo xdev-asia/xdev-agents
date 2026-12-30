@@ -8,6 +8,7 @@ import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser';
 import { commandName, defaultTerminalPort } from '../names';
 import { terminalProviderIds, terminalProviders, type TerminalProvider } from '../terminal-profiles';
 import { makeDataFolder } from './paths';
+import { defaultPtySettings } from './pty-protocol';
 
 export const userSettingsFile = 'settings.json';
 
@@ -38,6 +39,7 @@ export const executableKey = (provider: TerminalProvider) => `${provider}Executa
 export const quotaTerminalsKey = 'quota.terminalsPerAccount';
 /** The setting that fixes the port of the terminal streams. */
 export const terminalPortKey = 'terminalPort';
+export const terminalLimitKey = 'terminals.limit';
 
 export const settingSchemas: ReadonlyMap<string, SettingSchema> = new Map<string, SettingSchema>([
   ...terminalProviderIds.map((provider): [string, SettingSchema] => [executableKey(provider), {
@@ -51,6 +53,10 @@ export const settingSchemas: ReadonlyMap<string, SettingSchema> = new Map<string
   [terminalPortKey, {
     type: 'integer', minimum: 0, maximum: 65_535,
     description: `The port of the terminal streams on 127.0.0.1. Without a value it is ${defaultTerminalPort}, or a free one while that is busy. 0 takes a free one at each start of the terminal host. Used after "${commandName} stop --terminals" and "${commandName} start".`
+  }],
+  [terminalLimitKey, {
+    type: 'integer', minimum: 1, maximum: 1_000, default: defaultPtySettings.maxTerminals,
+    description: 'How many terminals can be open at once, those of the agents included. Each agent is a program of its own: before you raise it, look how much memory is free. Used at once.'
   }]
 ]);
 
@@ -72,6 +78,9 @@ function fileMode(file: string): number | undefined {
 const isPort = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 65_535;
 
 export class DaemonSettings {
+  /** A setting was written. */
+  onChange: ((key: string) => void) | undefined;
+
   private readonly file: string;
 
   constructor(options: { dataFolder: string }) {
@@ -136,6 +145,7 @@ export class DaemonSettings {
       rmSync(temporary, { force: true });
       throw error;
     }
+    this.onChange?.(key);
   }
 
   private text(): string {

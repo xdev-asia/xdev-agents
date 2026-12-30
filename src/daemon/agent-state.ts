@@ -29,7 +29,7 @@ export function parseAgentEvent(line: string): HookEvent | undefined {
   let value: unknown;
   try { value = JSON.parse(line); } catch { return undefined; }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const { at, event, type, tool, detail, session, turn, prompt, hash, last, agent, background } = value as Record<string, unknown>;
+  const { at, event, type, tool, detail, session, turn, prompt, hash, last, model, agent, background } = value as Record<string, unknown>;
   if (typeof at !== 'number' || !Number.isSafeInteger(at) || at < 0 || typeof event !== 'string' || !/^[A-Za-z]{1,64}$/.test(event)) return undefined;
   const result: HookEvent = { at, event };
   if (typeof type === 'string') result.type = cut(type, 200);
@@ -40,6 +40,7 @@ export function parseAgentEvent(line: string): HookEvent | undefined {
   if (typeof prompt === 'string') result.prompt = cut(prompt, limits.promptStart);
   if (typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash)) result.hash = hash;
   if (typeof last === 'string') result.last = cut(last, limits.lastMessage);
+  if (typeof model === 'string' && oneLine(model)) result.model = cut(oneLine(model), limits.model);
   if (typeof turn === 'string' && turn) result.turn = cut(turn, 200);
   if (typeof agent === 'string' && agent) result.agent = cut(agent, 200);
   if (Array.isArray(background)) result.background = background.filter((task): task is string => typeof task === 'string').slice(0, 50).map(task => cut(task, 200));
@@ -87,10 +88,10 @@ export function tracked(observed: Observed): Tracked {
 }
 
 /** `Observed` alone, for the others. */
-export function observedOf({ state, since, detail, session, last, ended, promptAt }: Observed): Observed {
+export function observedOf({ state, since, detail, session, last, ended, promptAt, model }: Observed): Observed {
   return {
     state, since, ...(detail ? { detail } : {}), ...(session ? { session } : {}), ...(last === undefined ? {} : { last }),
-    ...(ended ? { ended } : {}), ...(promptAt === undefined ? {} : { promptAt })
+    ...(ended ? { ended } : {}), ...(promptAt === undefined ? {} : { promptAt }), ...(model ? { model } : {})
   };
 }
 
@@ -116,6 +117,7 @@ export function nextObserved(observed: Observed, event: HookEvent): Tracked {
    */
   const over = withTurn(before.over, own ? event.turn : undefined);
   const older = event.turn !== undefined && before.begun.includes(event.turn) && before.begun.at(-1) !== event.turn && event.at - before.begunAt <= newTurnMs;
+  const model = event.model ?? before.model;
   const endOfSubagent = () => set({ dialogs: before.dialogs.filter(dialog => dialog.agent !== agent) });
 
   switch (event.event) {
@@ -162,22 +164,22 @@ export function nextObserved(observed: Observed, event: HookEvent): Tracked {
     case 'Stop': {
       if (!own) return endOfSubagent();
       if (former || before.turn === 'stopped') return before;
-      if (older) return set({ over, last: event.last });
+      if (older) return set({ over, last: event.last, model });
       const types = event.background?.map(task => task.slice(0, task.indexOf(':')));
       // With a subagent in the background the agent goes on by itself when that one reports, and until then a dialog can open any moment.
       const goesOn = types?.some(name => ownWork.includes(name));
       return set({
         turn: goesOn ? 'working' : 'idle', ended: goesOn ? undefined : 'answer', over,
         dialogs: !types || types.some(name => !withoutQuestions.includes(name)) ? ofSubagents : [],
-        note: undefined, last: event.last
+        note: undefined, last: event.last, model
       });
     }
 
     case 'StopFailure':
       if (!own) return endOfSubagent();
       if (former || before.turn === 'stopped') return before;
-      if (older) return set({ over, last: event.last });
-      return set({ turn: type === 'rate_limit' ? 'limit' : 'idle', ended: 'error', over, dialogs: ofSubagents, note: event.last && oneLine(event.last), last: event.last });
+      if (older) return set({ over, last: event.last, model });
+      return set({ turn: type === 'rate_limit' ? 'limit' : 'idle', ended: 'error', over, dialogs: ofSubagents, note: event.last && oneLine(event.last), last: event.last, model });
 
     case 'Interrupt': {
       if (former || before.turn === 'stopped') return before;

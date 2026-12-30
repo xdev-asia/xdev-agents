@@ -6,8 +6,10 @@ import { AccountsError, type DaemonAccounts } from './accounts';
 import { AgentsError, type AgentsApi, type ChangesApi, type MessageSender, type TasksApi } from './agent-types';
 import type { DaemonAgents } from './agents';
 import { Challenges, FailureLimit, isToken, OneTimeCodes, proof, redact, sameProof, type Sessions } from './auth';
+import { listFolders } from './folders';
 import { ProjectsError, type DaemonProjects } from './projects';
 import { SettingsError, type DaemonSettings } from './settings';
+import type { SharedMemory } from './shared-memory';
 import { TerminalsError, type DaemonTerminals } from './terminals';
 import { shellHtml, webAssets } from './web-shell';
 import { attachSocketServer, type SocketServer } from './ws';
@@ -49,6 +51,8 @@ export interface DaemonContext {
   /** What the agents changed in their worktrees, and the merge. */
   changes?: ChangesApi;
   sender?: Pick<MessageSender, 'sendNow'>;
+  /** What the agents of a project share. */
+  memory?: SharedMemory;
   /** Called by `/local/stop`. */
   stop(): void;
   now?: () => number;
@@ -351,6 +355,7 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       method: 'POST', path: '/api/accounts/open', access: 'session',
       async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await accounts(a => a.open(body))); },
     },
+    { method: 'POST', path: '/api/folders', access: 'session', handle: async (q, r) => { const body = await readJson(q, 32 * 1024); json(r, 200, await projects(() => listFolders(body))); } },
     // Projects and trust: the folders of the page, and trust.json.
     { method: 'GET', path: '/api/projects', access: 'session', handle: async (_q, r) => json(r, 200, await projects(p => p.list())) },
     {
@@ -365,9 +370,18 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       method: 'POST', path: '/api/projects/trust', access: 'session',
       async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await projects(p => p.trust(body))); },
     },
+    {
+      method: 'POST', path: '/api/projects/commands', access: 'session',
+      // Forty commands of 1,000 characters fit, in whatever way JSON writes them.
+      async handle(q, r) { const body = await readJson(q, 320 * 1024); json(r, 200, await projects(p => p.setCommands(body))); },
+    },
     // Agents and their tasks. A session id, a token or an environment is in none of the answers.
     { method: 'GET', path: '/api/agents', access: 'session', handle: async (_q, r) => json(r, 200, await part('agents', context.agents, a => a.list())) },
     ...(['add', 'start', 'stop', 'change', 'remove'] as const).map(agentsRoute),
+    ...([['/api/agents/setup', 'setUp'], ['/api/agents/output', 'output']] as const).map(([path, name]): Route => ({
+      method: 'POST', path, access: 'session',
+      async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await part<AgentsApi, unknown>('agents', context.agents, a => a[name](body))); },
+    })),
     {
       method: 'POST', path: '/api/agents/send-now', access: 'session',
       async handle(q, r) {
@@ -379,13 +393,26 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
         }));
       },
     },
-    ...([['/api/agents/changes', 'changes'], ['/api/agents/changes/file', 'file'], ['/api/agents/merge', 'merge']] as const).map(([path, name]): Route => ({
+    ...([
+      ['/api/agents/changes', 'changes'], ['/api/agents/changes/file', 'file'], ['/api/agents/merge', 'merge'], ['/api/agents/checks', 'check'], ['/api/agents/checks/stop', 'stopChecks']
+    ] as const).map(([path, name]): Route => ({
       method: 'POST', path, access: 'session',
       // Two paths of 4,096 characters fit, in whatever way JSON writes them.
       async handle(q, r) { const body = await readJson(q, 64 * 1024); json(r, 200, await part<ChangesApi, unknown>('worktrees', context.changes, c => c[name](body))); },
     })),
     { method: 'GET', path: '/api/tasks', access: 'session', handle: async (_q, r) => json(r, 200, await part('agents', context.tasks, t => t.list())) },
     ...(['add', 'assign', 'reply', 'close'] as const).map(tasksRoute),
+    {
+      method: 'GET', path: '/api/knowledge', access: 'session',
+      async handle(q, r) {
+        const project = new URL(q.url ?? '/', 'http://127.0.0.1').searchParams.get('project');
+        json(r, 200, await part<SharedMemory, unknown>('the shared memory', context.memory, m => (project === null ? m.overview() : m.project(project))));
+      },
+    },
+    ...(['settings', 'save', 'judge', 'retire', 'delete', 'history', 'found', 'connect'] as const).map((name): Route => ({
+      method: 'POST', path: `/api/memory/${name}`, access: 'session',
+      async handle(q, r) { const body = await readJson(q); json(r, 200, await part<SharedMemory, unknown>('the shared memory', context.memory, m => m[name](body))); },
+    })),
     { method: 'GET', path: '/api/settings', access: 'session', handle: (_q, r) => json(r, 200, { settings: settings(s => s.list()) }) },
     {
       method: 'POST', path: '/api/settings/set', access: 'session',

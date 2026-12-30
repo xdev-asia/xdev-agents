@@ -3,7 +3,7 @@
 // program on the recorded port that cannot prove itself is refused, and after the pty host ends the records reopen each
 // provider's session.
 const assert = require('node:assert/strict');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { execFileSync, spawn, spawnSync } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -143,6 +143,39 @@ test('a pty host that does not finish the handshake in time, or answers the upgr
   } finally {
     silent.close();
     failing.close();
+    remove(data);
+  }
+});
+
+test('a pty host that is just ending resets the connection: the next one starts when it is gone, and one that stays is kept', { skip, timeout: 60_000 }, async () => {
+  const { data, key } = dataFolder(), file = join(data, protocol.ptyHostFile);
+  const { createServer } = require('node:net');
+  // Lives on for a moment after the reset, as a pty host does that closes its terminals.
+  const ending = spawn(process.execPath, ['-e', `
+    const server = require('node:net').createServer(socket => { socket.on('error', () => {}).resetAndDestroy(); setTimeout(() => process.exit(), 400); });
+    server.listen(0, '127.0.0.1', () => console.log(server.address().port));
+  `], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const staying = createServer(socket => socket.on('error', () => undefined).resetAndDestroy());
+  let pid;
+  try {
+    const port = Number(await new Promise(resolve => ending.stdout.once('data', resolve)));
+    writeFileSync(file, JSON.stringify({ pid: ending.pid, port, protocol: 1 }));
+    const daemon = await client.ensurePtyHost({ dataFolder: data, key, daemonPort, script });
+    pid = daemon.pid;
+    assert.notEqual(pid, ending.pid);
+    assert.equal(client.findPtyHost(data).pid, pid);
+    await daemon.request('shutdown');
+    await waitUntil(() => !client.processAlive(pid), 15_000, 'the pty host ends');
+
+    await new Promise(resolve => staying.listen(0, '127.0.0.1', resolve));
+    const record = JSON.stringify({ pid: process.pid, port: staying.address().port, protocol: 1 });
+    writeFileSync(file, record);
+    await assert.rejects(client.ensurePtyHost({ dataFolder: data, key, daemonPort, script, timeoutMs: 500 }), { code: 'ECONNRESET' });
+    assert.equal(readFileSync(file, 'utf8'), record, 'no pty host was started beside it');
+  } finally {
+    ending.kill();
+    staying.close();
+    if (pid) stop(pid);
     remove(data);
   }
 });

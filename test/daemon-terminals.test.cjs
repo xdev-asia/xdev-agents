@@ -132,6 +132,32 @@ describe('the terminals API', () => {
     }
   });
 
+  test('as many terminals open as the setting says, from the start on, after a change at once, and for a daemon that finds the pty host running', { skip, timeout: 60_000 }, async () => {
+    const data = folder();
+    writeFileSync(join(data, 'settings.json'), '{ "terminals.limit": 1 }');
+    let daemon = await startDaemon({ data, port: 0, log: () => {} });
+    const open = () => daemon.terminals.open(harness.cliOptions('echo'));
+    const full = most => error => error.status === 400 && error.message === `At most ${most} terminals can be open. The setting terminals.limit allows another number.`;
+    try {
+      await open();
+      await assert.rejects(open(), full(1));
+      daemon.settings.apply({ key: 'terminals.limit', value: 2 });
+      await waitUntil(() => open().then(() => true, () => false), 15_000, 'the second terminal');
+      await assert.rejects(open(), full(2));
+      await daemon.stop();
+      writeFileSync(join(data, 'settings.json'), '{ "terminals.limit": 3 }');
+      daemon = await startDaemon({ data, port: 0, log: () => {} });
+      await open();
+      await assert.rejects(open(), full(3));
+      daemon.settings.apply({ key: 'terminals.limit', value: null });
+      await waitUntil(() => open().then(() => true, () => false), 15_000, 'one more with the default');
+    } finally {
+      await daemon.stop();
+      endPtyHost(data);
+      remove(data);
+    }
+  });
+
   test('a terminal opened over the API runs the fake CLI in the pty host; a single-use ticket streams it and takes input; /ws gets its events; closing removes it', { skip, timeout: 90_000 }, async () => {
     const data = folder();
     const daemon = await startDaemon({ data, port: 0, log: () => {} });
@@ -394,8 +420,8 @@ describe('input of the daemon, and what it hears of typing', () => {
     const port = await host.listen(0);
     writeFileSync(join(data, protocol.ptyHostFile), JSON.stringify({ pid: process.pid, port, protocol: protocol.ptyProtocolVersion }));
     const calls = [], told = [];
-    const daemon = () => {
-      const terminals = new DaemonTerminals({ dataFolder: data, key, log: () => {} });
+    const daemon = more => {
+      const terminals = new DaemonTerminals({ dataFolder: data, key, log: () => {}, ...more });
       terminals.onEvent = event => calls.push(event.type);
       terminals.onTyped = (terminal, input) => { told.push(input); calls.push(['typed', terminal, input.open, ...(input.message ? [input.message.id, input.at === 0] : [])]); };
       terminals.onHost = () => calls.push(['host', terminals.reportsTyping]);
@@ -403,7 +429,7 @@ describe('input of the daemon, and what it hears of typing', () => {
     };
     const made = [];
     try {
-      await run({ host, writes, calls, told, start: async () => { const terminals = daemon(); made.push(terminals); await terminals.start(harness.daemonPort); return terminals; } });
+      await run({ host, writes, calls, told, start: async more => { const terminals = daemon(more); made.push(terminals); await terminals.start(harness.daemonPort); return terminals; } });
     } finally {
       for (const terminals of made) await terminals.dispose();
       await host.stop();
@@ -427,6 +453,15 @@ describe('input of the daemon, and what it hears of typing', () => {
       await assert.rejects(terminals.write(id, '\r'), error => error.status === 503);
       assert.equal(writes.length, 2);
       assert.equal(host.list().length, 0);
+    });
+  });
+
+  test('a terminal host that goes while it is told the settings is not taken for a connected one', async () => {
+    await hosted(async ({ host, calls, start }) => {
+      host.updateSettings = () => { void host.stop(); throw new Error('It ends.'); };
+      await start({ hostSettings: () => ({ maxTerminals: 5 }) }).catch(() => undefined);
+      await waitUntil(() => calls.length === 2, 5_000, 'the connection and its end');
+      assert.deepEqual(calls, [['host', true], ['host', false]]);
     });
   });
 

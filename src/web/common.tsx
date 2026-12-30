@@ -92,6 +92,11 @@ export function Loaded<T>({ state, reload, what, children }: { state: Load<T>; r
   return <><LoadProblem state={state} reload={reload} what={what} /><div className="app-loaded">{children(state.data)}</div></>;
 }
 
+/** What went wrong with a button that has no dialog. */
+export function ProblemBanner({ problem, tone = 'danger', onClose }: { problem: { title: string; text: string }; tone?: 'danger' | 'warn'; onClose: () => void }): ReactNode {
+  return <Banner tone={tone} title={problem.title} action={<Button size="sm" onClick={onClose}>Dismiss</Button>}>{problem.text}</Banner>;
+}
+
 export interface ConfirmRequest {
   title: string;
   body: ReactNode;

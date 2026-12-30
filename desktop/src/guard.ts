@@ -1,8 +1,8 @@
 /** Where the window may go and what its page may ask for. Pure, so that it can be tested without Electron. */
-import { commandName } from '../../src/names';
+import { desktopScheme, showWindowUrl } from '../../src/names';
 
 /** The scheme of the app's own pages (pages.ts), which main.ts answers itself. */
-export const appScheme = `${commandName}-app`;
+export const appScheme = desktopScheme;
 export const localPage = `${appScheme}://local/`;
 
 /** What a local page offers. It has no script: each one is a link, which main.ts takes before the window goes anywhere. */
@@ -32,7 +32,12 @@ export function outsideLink(url: string): string | undefined {
   return target && (target.protocol === 'http:' || target.protocol === 'https:') ? target.href : undefined;
 }
 
-/** The copy buttons of the page write text; everything else is refused. */
+/** The page of the daemon asks for its window after a click on a notification; `window.focus()` does nothing in Electron. */
+export function asksForWindow(url: string, askedBy: string, origin: string | undefined): boolean {
+  return url === showWindowUrl && allowedNavigation(askedBy, origin);
+}
+
+/** The copy buttons of the page write text, and it tells of agents that need the person; everything else is refused. */
 export function allowedPermission(permission: string, requestedBy: string, origin: string | undefined): boolean {
-  return permission === 'clipboard-sanitized-write' && allowedNavigation(requestedBy, origin);
+  return (permission === 'clipboard-sanitized-write' || permission === 'notifications') && allowedNavigation(requestedBy, origin);
 }

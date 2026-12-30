@@ -1,12 +1,12 @@
 import { app, BrowserWindow, dialog, Menu, protocol, session, shell, type WebContents } from 'electron';
 import { join, resolve } from 'node:path';
-import { appName, desktopMarker } from '../../src/names';
+import { appId, appName, desktopMarker } from '../../src/names';
 import { redact } from '../../src/daemon/auth';
 import { defaultDataFolder } from '../../src/daemon/paths';
 import { Controller } from './controller';
 import { Daemon } from './daemon';
 import { daemonEnvironment, shellEnvironment } from './environment';
-import { actionOf, allowedNavigation, allowedPermission, appScheme, localPage, outsideLink } from './guard';
+import { actionOf, allowedNavigation, allowedPermission, appScheme, asksForWindow, localPage, outsideLink } from './guard';
 import { menuTemplate } from './menu';
 import { pageHtml, pagePolicy, waitingPage } from './pages';
 
@@ -50,6 +50,7 @@ function guard(contents: WebContents): void {
   contents.on('will-redirect', check);
   contents.on('will-attach-webview', event => event.preventDefault());
   contents.setWindowOpenHandler(({ url }) => {
+    if (asksForWindow(url, contents.getURL(), controller.origin)) showWindow();
     const link = outsideLink(url);
     if (link) void shell.openExternal(link).catch(() => undefined);
     return { action: 'deny' };
@@ -137,6 +138,8 @@ process.on('warning', ({ name, message }) => console.warn(`${name}: ${redact(mes
 // Asked first: enableSandbox takes the switch away, while the processes that were started before this line stay without the outer part of the sandbox.
 const unprotected = app.commandLine.hasSwitch('no-sandbox') || Boolean(process.env.ELECTRON_DISABLE_SANDBOX);
 app.enableSandbox();
+// The shortcuts of the installer have the same id.
+if (process.platform === 'win32') app.setAppUserModelId(appId);
 app.on('web-contents-created', (_event, contents) => guard(contents));
 // The daemon and the terminals go on; on macOS so does the app, as is usual there.
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } = require('node:fs');
-const { tmpdir } = require('node:os');
+const { homedir, tmpdir } = require('node:os');
 const { basename, join } = require('node:path');
 const { test, describe, before, after } = require('node:test');
 const { startDaemon } = require('../dist/daemon/main.js');
@@ -12,14 +12,17 @@ const { codeFor, loadPage, until } = require('../e2e/web-harness.cjs');
 
 describe('the page in jsdom', () => {
   let data, daemon, key, folder;
+  const saved = Object.fromEntries(['PATH', 'HOME', 'USERPROFILE'].map(name => [name, process.env[name]]));
   before(async () => {
     data = mkdtempSync(join(tmpdir(), 'xdev-page-'));
     folder = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-page-project-')));
     mkdirSync(join(folder, 'app'));
+    // The daemon asks the CLI of an account whether it is signed in: no program and no sign-in of this computer may be found.
+    for (const name of Object.keys(saved)) process.env[name] = folder;
     daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
     key = readFileSync(join(data, 'daemon.key'));
   });
-  after(async () => { await daemon.stop(); rmSync(data, { recursive: true, force: true }); rmSync(folder, { recursive: true, force: true }); });
+  after(async () => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; await daemon.stop(); rmSync(data, { recursive: true, force: true }); rmSync(folder, { recursive: true, force: true }); });
 
   const open = async () => loadPage(`http://127.0.0.1:${daemon.port}/#code=${await codeFor(daemon.port, key)}`, daemon.port);
 
@@ -56,6 +59,76 @@ describe('the page in jsdom', () => {
     page.click(page.window.document.querySelector('[aria-label="Light"], [title="Light"]'));
     await until(() => root.getAttribute('data-theme') === 'light', 'the light theme');
     assert.equal(page.window.localStorage.getItem('xdev-agents.theme'), 'light');
+    page.close();
+  });
+
+  test('Projects: the folder is chosen from the folders of this computer, and the keyboard goes along', async () => {
+    mkdirSync(join(folder, 'work', 'shop', '.git'), { recursive: true });
+    const page = await open();
+    await until(() => page.button('Projects'), 'the shell');
+    page.click(page.button('Projects'));
+    await until(() => /No projects yet/.test(page.text()), 'the empty state');
+    page.click(page.button('Add project'));
+    const dialog = await until(() => page.dialog(), 'the add dialog');
+    const field = dialog.querySelector('input'), focused = () => page.window.document.activeElement;
+    const rows = () => [...dialog.querySelectorAll('.app-folders li button')].map(row => row.textContent);
+    const row = name => [...dialog.querySelectorAll('.app-folders li button')].find(item => item.textContent.startsWith(name));
+
+    // Half a path: the home folder is there to go on from, and the field stays as it was typed.
+    page.type(field, join(folder, 'wor'));
+    page.click(page.button('Browse…', dialog));
+    await until(() => dialog.querySelector('.app-folders [aria-live]')?.textContent === homedir(), 'the home folder');
+    assert.equal(field.value, join(folder, 'wor'));
+    page.click(page.button('Hide folders', dialog));
+    // Never two elements in assert.equal: when it fails, node prints both with all of jsdom, and that takes many GB.
+    await until(() => !dialog.querySelector('.app-folders'), 'the list hidden');
+
+    page.type(field, folder);
+    page.click(page.button('Browse…', dialog));
+    await until(() => rows().includes('work'), 'the folders of the typed one');
+    page.click(row('work'));
+    await until(() => rows().join() === 'shopgit', 'the folder in it, marked as a repository');
+    assert.equal(field.value, join(folder, 'work'));
+    await until(() => focused() === row('shop'), 'the keyboard on the first folder');
+    page.click(row('shop'));
+    await until(() => /No folders in here/.test(dialog.textContent), 'an empty folder');
+    assert.equal(field.value, join(folder, 'work', 'shop'));
+    await until(() => focused().getAttribute('aria-label') === 'Up to the folder above', 'the keyboard on the way up');
+    page.click(focused());
+    await until(() => focused() === row('shop'), 'the folder it came from');
+    assert.equal(field.value, join(folder, 'work'));
+
+    // A folder that went away in the meantime says so, and the list stays.
+    rmSync(join(folder, 'work', 'shop'), { recursive: true });
+    page.click(row('shop'));
+    await until(() => /There is no such folder/.test(dialog.querySelector('.app-folders [role="alert"]')?.textContent), 'the reason');
+    assert.deepEqual(rows(), ['shopgit']);
+    assert.equal(field.value, join(folder, 'work'));
+
+    page.click(page.button('Add project', dialog));
+    await until(() => !page.dialog(), 'the project added');
+    assert.deepEqual((await daemon.projects.list()).projects.map(project => project.path), [join(folder, 'work')]);
+    daemon.projects.remove({ path: join(folder, 'work') });
+    assert.deepEqual(page.errors, []);
+    page.close();
+  });
+
+  test('Accounts: the folder of a sign-in is chosen from the folders of this computer, hidden ones too', async () => {
+    // The home folder of the daemon here is `folder`.
+    mkdirSync(join(folder, '.claude-work'));
+    const page = await open();
+    await until(() => page.button('Accounts'), 'the shell');
+    page.click(page.button('Accounts'));
+    page.click(await until(() => page.button('Use a sign-in of this computer'), 'the button'));
+    const dialog = await until(() => page.dialog(), 'the dialog');
+    const row = name => [...dialog.querySelectorAll('.app-folders li button')].find(item => item.textContent.startsWith(name));
+    const field = () => [...dialog.querySelectorAll('input')].at(-1);
+    page.type(field(), '~/.clau');
+    page.click(await until(() => page.button('Browse…', dialog), 'the way to the folders'));
+    page.click(await until(() => row('.claude-work'), 'the hidden folder in the home folder'));
+    await until(() => field().value === join(folder, '.claude-work'), 'its path in the field');
+    rmSync(join(folder, '.claude-work'), { recursive: true });
+    assert.deepEqual(page.errors, []);
     page.close();
   });
 
